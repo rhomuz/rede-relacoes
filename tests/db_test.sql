@@ -11,6 +11,16 @@ do $$ begin
 exception when insufficient_privilege then null;
 end $$;
 
+-- palavra-passe sem 2FA: recusado; Google (oauth) sem 2FA: aceite
+set request.jwt.claims = '{"sub":"11111111-1111-1111-1111-111111111111","aal":"aal1","amr":[{"method":"password","timestamp":1}]}';
+do $$ begin
+  perform garantir_eu();
+  raise exception 'devia ter falhado com password sem aal2';
+exception when insufficient_privilege then null;
+end $$;
+set request.jwt.claims = '{"sub":"11111111-1111-1111-1111-111111111111","aal":"aal1","amr":[{"method":"oauth","timestamp":1}]}';
+select garantir_eu() is not null as eu_ok_google;
+
 set request.jwt.claims = '{"sub":"11111111-1111-1111-1111-111111111111","aal":"aal2"}';
 select garantir_eu() is not null as eu_ok;
 

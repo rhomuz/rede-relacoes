@@ -109,8 +109,28 @@ async function ecraLogin(msg) {
       }
       await arrancar();
     } catch (e) { erro.textContent = traduzirErro(e); } finally { botao.disabled = false; }
-  } }, h("h2", {}, "Entrar"), email, h("div", { style: "height:8px" }), pass, h("div", { class: "acoes" }, botao, alternar), erro);
-  mostrar(form);
+  } }, email, h("div", { style: "height:8px" }), pass, h("div", { class: "acoes" }, botao, alternar), erro);
+  form.hidden = true;
+  const google = h("button", { onclick: async () => {
+    const { error } = await sb.auth.signInWithOAuth({ provider: "google",
+      options: { redirectTo: location.origin + location.pathname } });
+    if (error) aviso(traduzirErro(error), true);
+  } }, "Entrar com Google");
+  mostrar(
+    h("div", { class: "cartao" }, h("h2", {}, "Entrar"), h("div", { class: "acoes" }, google),
+      h("p", { class: "pequeno" }, h("a", { href: "#", onclick: (ev) => { ev.preventDefault(); form.hidden = !form.hidden; } }, "Entrar com email e palavra-passe"),
+        " (pede código de verificação)"), msg && h("p", { class: "erro" }, msg)),
+    form,
+  );
+}
+
+/** A sessão foi iniciada com uma conta externa (Google)? Então a 2FA é da Google. */
+function sessaoOAuth(session) {
+  try {
+    const b = session.access_token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+    const claims = JSON.parse(atob(b + "===".slice((b.length + 3) % 4)));
+    return (claims.amr ?? []).some((a) => a.method === "oauth");
+  } catch { return false; }
 }
 
 function traduzirErro(e) {
@@ -168,7 +188,7 @@ async function arrancar() {
   document.getElementById("topo").hidden = true;
   document.getElementById("menu").hidden = true;
   if (!session) return ecraLogin();
-  if (!(await ecra2FA())) return;
+  if (!sessaoOAuth(session) && !(await ecra2FA())) return;
   const { error } = await sb.rpc("garantir_eu");
   if (error) return mostrar(h("p", { class: "erro" }, "Erro a preparar a conta: " + error.message));
   await carregarRede();

@@ -54,3 +54,4 @@ button:disabled { opacity:.5; }
 code { word-break:break-all; }
 .gravar { position:sticky; bottom:76px; }
 .cartao a, .item a { color: var(--azul2); }
+[hidden] { display: none !important; }

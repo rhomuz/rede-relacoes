@@ -12,7 +12,7 @@ App web instalável (PWA) para registar quem conheces, onde, e quem essas pessoa
 | Parte | Onde | O quê |
 |---|---|---|
 | `web/` | GitHub Pages (grátis) | A app em si: HTML/JS sem passo de compilação. |
-| `supabase/migrations/` | Supabase (UE) | Base de dados. Cada linha é do seu dono; só se lê com sessão com 2FA. |
+| `supabase/migrations/` | Supabase (UE) | Base de dados. Cada linha é do seu dono; só se lê com sessão Google ou com 2FA. |
 | `supabase/functions/` | Supabase Edge Functions | `extrair` (frase → proposta) e `pesquisar` (pergunta → alvos). Só aqui está a chave da API do Claude. |
 | `.github/workflows/` | GitHub Actions | `deploy.yml` publica a base de dados e as funções; `pages.yml` publica a app. |
 
@@ -30,8 +30,9 @@ Modelo de IA: `claude-haiku-5-5` por omissão (o mais barato). A captura só env
    Depois: Actions → "Publicar Supabase" → Run workflow.
 4. **`web/config.js`**: pôr o URL do projeto e a *publishable key* (Project Settings → API Keys). São públicos.
 5. **GitHub Pages**: Settings → Pages → Source: *GitHub Actions*. A app fica em `https://<utilizador>.github.io/rede-relacoes/`.
-6. **Supabase → Authentication → URL Configuration**: Site URL = o endereço do GitHub Pages.
-7. Abrir a app, criar conta, confirmar email, ativar o 2FA com uma app de autenticação.
+6. **Login Google**: Google Cloud Console → criar cliente OAuth (Web) com redirect `https://<ref>.supabase.co/auth/v1/callback`; Supabase → Authentication → Providers → Google → colar Client ID e Secret.
+6b. **Supabase → Authentication → URL Configuration**: Site URL = o endereço do GitHub Pages.
+7. Abrir a app e entrar com Google (a verificação em 2 passos é a da conta Google). Alternativa: email + palavra-passe, que exige código de uma app de autenticação.
 8. **Supabase → Authentication → Sign In / Providers**: desligar "Allow new users to sign up".
 9. No Android (Chrome): menu ⋮ → "Instalar app".
 
