@@ -1,7 +1,7 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } from "./config.js";
 import { encontrarCaminhos, filtrarEntidades } from "./lib/caminhos.js";
-import { mencionadas } from "./lib/candidatos.js";
+import { mencionadas, normalizar } from "./lib/candidatos.js";
 
 const sb = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
 const app = document.getElementById("app");
@@ -204,7 +204,7 @@ function router() {
   if (document.getElementById("menu").hidden) return;
   const [v, arg] = location.hash.slice(1).split("/");
   for (const a of document.querySelectorAll("#menu a")) a.classList.toggle("ativo", a.dataset.v === (v || "captar"));
-  const vistas = { captar: vCaptar, confirmar: vConfirmar, lista: vLista, ficha: vFicha, pesquisar: vPesquisar, mais: vMais, feedback: vFeedback };
+  const vistas = { captar: vCaptar, confirmar: vConfirmar, lista: vLista, ficha: vFicha, pesquisar: vPesquisar, mais: vMais, feedback: vFeedback, importar: vImportar };
   (vistas[v] ?? vCaptar)(arg);
 }
 addEventListener("hashchange", router);
@@ -563,6 +563,7 @@ function vMais() {
   mostrar(
     h("h2", {}, "Mais"),
     h("a", { class: "item", href: "#ficha/" + euId }, h("b", {}, "O meu perfil"), h("span", { class: "pequeno" }, "Onde trabalhas e trabalhaste. Ajuda a IA a perceber “comigo na Lumio”.")),
+    h("a", { class: "item", href: "#importar" }, h("b", {}, "Importar"), h("span", { class: "pequeno" }, "Carregar um ficheiro de importação preparado pelo Claude.")),
     h("a", { class: "item", href: "#feedback" }, h("b", {}, "Feedback"), h("span", { class: "pequeno" }, "Ver, marcar como tratado e copiar as notas sobre a app.")),
     h("a", { class: "item", href: "#", onclick: async (ev) => {
       ev.preventDefault();
@@ -573,6 +574,40 @@ function vMais() {
     } }, h("b", {}, "Exportar tudo (JSON)"), h("span", { class: "pequeno" }, "Cópia completa da tua rede.")),
     h("a", { class: "item", href: "#", onclick: (ev) => { ev.preventDefault(); sair(); } }, h("b", {}, "Sair")),
   );
+}
+
+// ---------- importar ----------
+function vImportar() {
+  const ficheiro = h("input", { type: "file", accept: ".json,application/json" });
+  const caixa = h("textarea", { placeholder: "…ou cola aqui o conteúdo do ficheiro" });
+  const estado = h("p", { class: "pequeno" });
+  const botao = h("button", { onclick: async () => {
+    let dados;
+    try {
+      const texto = ficheiro.files[0] ? await ficheiro.files[0].text() : caixa.value;
+      dados = JSON.parse(texto);
+      if (dados.formato !== "rede-importacao-v1" || !Array.isArray(dados.capturas)) throw new Error("formato desconhecido");
+    } catch (e) { return aviso("Ficheiro inválido: " + e.message, true); }
+    botao.disabled = true;
+    let novas = 0, rels = 0, reaproveitadas = 0;
+    for (const cap of dados.capturas) {
+      // Quem já existe na rede (mesmo nome e tipo) é reaproveitado em vez de duplicado.
+      const existentes = new Map(rede.entidades.filter((e) => !e.e_eu).map((e) => [e.tipo + "|" + normalizar(e.nome).trim(), e.id]));
+      for (const e of cap.entidades) {
+        const id = existentes.get(e.tipo + "|" + normalizar(e.nome).trim());
+        if (id && !e.id) { e.id = id; reaproveitadas++; }
+      }
+      const { data, error } = await sb.rpc("gravar_captura", { p: cap });
+      if (error) { botao.disabled = false; return aviso("Erro a importar: " + error.message, true); }
+      novas += data.entidades_novas; rels += data.relacoes;
+      await carregarRede();
+    }
+    estado.textContent = `Importado: ${novas} entidades novas, ${reaproveitadas} já existentes, ${rels} ligações.`;
+    aviso("Importado ✓");
+  } }, "Importar");
+  mostrar(h("h2", {}, "Importar"),
+    h("p", { class: "pequeno" }, "Escolhe um ficheiro de importação (.json). Pessoas e empresas que já tens, com o mesmo nome, não são duplicadas."),
+    ficheiro, h("div", { style: "height:8px" }), caixa, h("div", { class: "acoes" }, botao), estado);
 }
 
 // ---------- feedback ----------
