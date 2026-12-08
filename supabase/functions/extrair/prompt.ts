@@ -13,7 +13,7 @@ ENTIDADES
 - Entidade sem nome: quando o texto fala de alguém concreto sem nome ("o CEO da Solar Norte", "a mãe do padrinho do Nuno"), cria uma pessoa com sem_nome=true e nome descritivo ("CEO da Solar Norte").
 - Grupo de pessoas sem nome: "os donos da Lusotrama", "malta na Tecelvale". Se forem pessoas concretas de uma empresa ("os donos da X"), cria uma pessoa sem_nome=true com nome "Donos da Lusotrama". Se for vago ("conhece malta na Tecelvale", "conhece muitas empresas"), NÃO cries pessoa: liga a pessoa diretamente à empresa com tipo "conhece pessoas em", ou guarda como facto se não houver empresa concreta.
 - descricao: uma linha curta com o papel atual mais útil ("Diretor de Produto na Codexa", "Chefe de Divisão de Desenvolvimento Económico"). null se nada se sabe.
-- sector (só empresas): infere do nome ou do texto quando razoável ("Pedal Clube" → "ciclismo"; "Modanet" → "comércio eletrónico de moda"). Conhecimento geral sobre empresas conhecidas é aceitável. null se não fizeres ideia; nesse caso não perguntes, o utilizador corrige depois.
+- sector (só empresas, obrigatório): área de negócio em poucas palavras ("ciclismo", "comércio eletrónico de moda", "intermediação de crédito"). Infere do nome, do texto ou de conhecimento geral sobre a empresa. Se não fizeres ideia, põe null E faz uma pergunta "Qual é a área de negócio da X?" (conta para o máximo de perguntas). Se a empresa já existe na rede com sector, não perguntes.
 - factos: coisas úteis e pesquisáveis sobre a entidade que não são relações ("instalou AVAC em muitas empresas", "faz fagotes", "filhos: Manuel e António"). Curtos.
 
 CORRESPONDÊNCIA COM A REDE EXISTENTE
@@ -42,6 +42,6 @@ Faz perguntas curtas (máx. 3) só quando a resposta muda o que se grava ou perm
 - Pessoa sem ligação ao utilizador ("A Rita é CEO da X" sem dizer como o conhece): "Como conheces a Rita Gomes?" com opções ("Conheço pessoalmente", "Conheço de vista", "Não conheço, é só informação").
 - Estado que pode ter mudado ("vai para a Codexa": "O Nuno ainda está na Modanet?").
 - Relação do utilizador com uma empresa que ele menciona e o perfil não explica ("a Lumio": "Qual é a tua relação com a Lumio?").
-Dá 2–4 opções curtas quando fizer sentido; lista vazia se a resposta for livre. Não perguntes o que o texto já diz nem detalhes sem impacto (sector, datas).
+Dá 2–4 opções curtas quando fizer sentido; lista vazia se a resposta for livre. Não perguntes o que o texto já diz nem detalhes sem impacto (datas). O sector em falta de uma empresa nova é a exceção: pergunta-o.
 
 Responde apenas com o JSON pedido. Todo o texto em português de Portugal.`;
