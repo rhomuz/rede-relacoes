@@ -26,8 +26,10 @@ jobs:
       PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
     steps:
       - uses: actions/checkout@v4
-      - uses: supabase/setup-cli@v1
-        with: { version: latest }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      # CLI via npm (evita o limite de pedidos à API do GitHub que a setup-cli às vezes apanha)
+      - run: npm install --no-save supabase@2 && echo "$PWD/node_modules/.bin" >> "$GITHUB_PATH"
       - run: supabase link --project-ref "$PROJECT_REF" --password "$SUPABASE_DB_PASSWORD"
       - run: supabase db push --linked --password "$SUPABASE_DB_PASSWORD" --yes
       - run: supabase secrets set ANTHROPIC_API_KEY="${{ secrets.ANTHROPIC_API_KEY }}" --project-ref "$PROJECT_REF" --yes
