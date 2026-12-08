@@ -194,6 +194,7 @@ async function arrancar() {
   await carregarRede();
   document.getElementById("topo").hidden = false;
   document.getElementById("menu").hidden = false;
+  document.getElementById("btn-feedback").hidden = false;
   atualizarEstadoRede();
   router();
 }
@@ -203,7 +204,7 @@ function router() {
   if (document.getElementById("menu").hidden) return;
   const [v, arg] = location.hash.slice(1).split("/");
   for (const a of document.querySelectorAll("#menu a")) a.classList.toggle("ativo", a.dataset.v === (v || "captar"));
-  const vistas = { captar: vCaptar, confirmar: vConfirmar, lista: vLista, ficha: vFicha, pesquisar: vPesquisar, mais: vMais };
+  const vistas = { captar: vCaptar, confirmar: vConfirmar, lista: vLista, ficha: vFicha, pesquisar: vPesquisar, mais: vMais, feedback: vFeedback };
   (vistas[v] ?? vCaptar)(arg);
 }
 addEventListener("hashchange", router);
@@ -562,6 +563,7 @@ function vMais() {
   mostrar(
     h("h2", {}, "Mais"),
     h("a", { class: "item", href: "#ficha/" + euId }, h("b", {}, "O meu perfil"), h("span", { class: "pequeno" }, "Onde trabalhas e trabalhaste. Ajuda a IA a perceber “comigo na Lumio”.")),
+    h("a", { class: "item", href: "#feedback" }, h("b", {}, "Feedback"), h("span", { class: "pequeno" }, "Ver, marcar como tratado e copiar as notas sobre a app.")),
     h("a", { class: "item", href: "#", onclick: async (ev) => {
       ev.preventDefault();
       await carregarRede();
@@ -573,7 +575,56 @@ function vMais() {
   );
 }
 
+// ---------- feedback ----------
+function abrirFeedback() {
+  const ecra = location.hash.slice(1).split("/")[0] || "captar";
+  const caixa = h("textarea", { placeholder: "O que está mal, o que falta, ideias…" });
+  const fundo = h("div", { class: "modal-fundo", onclick: (ev) => { if (ev.target === fundo) fundo.remove(); } },
+    h("div", { class: "cartao modal" },
+      h("h2", {}, "Feedback"),
+      h("p", { class: "pequeno" }, "Fica guardado com o ecrã onde estás (" + ecra + ")."),
+      caixa,
+      h("div", { class: "acoes" },
+        h("button", { onclick: async () => {
+          if (!caixa.value.trim()) return;
+          const { error } = await sb.from("feedback").insert({ texto: caixa.value.trim(), ecra });
+          if (error) return aviso("Erro: " + error.message, true);
+          fundo.remove(); aviso("Obrigado, guardado ✓");
+        } }, "Guardar"),
+        h("button", { class: "sec", onclick: () => fundo.remove() }, "Cancelar"))));
+  document.body.append(fundo);
+  caixa.focus();
+}
+
+async function vFeedback() {
+  const { data, error } = await sb.from("feedback").select("*").order("criado_em", { ascending: false });
+  if (error) return mostrar(h("p", { class: "erro" }, error.message));
+  const abertos = data.filter((f) => !f.resolvido);
+  const texto = abertos.map((f) => `- [${f.ecra ?? ""}] ${f.texto} (${new Date(f.criado_em).toLocaleDateString("pt-PT")})`).join("\n");
+  mostrar(
+    h("h2", {}, `Feedback (${abertos.length} por tratar)`),
+    h("div", { class: "acoes" },
+      h("button", { onclick: abrirFeedback }, "Novo"),
+      abertos.length > 0 && h("button", { class: "sec", onclick: async () => {
+        await navigator.clipboard.writeText(texto); aviso("Copiado: cola na conversa com o Claude");
+      } }, "Copiar tudo")),
+    data.length === 0 && h("p", { class: "centro" }, "Ainda sem feedback."),
+    data.map((f) => h("div", { class: "cartao" + (f.resolvido ? " off" : "") },
+      h("p", {}, f.texto),
+      h("p", { class: "pequeno" }, [f.ecra, new Date(f.criado_em).toLocaleString("pt-PT")].filter(Boolean).join(" · ")),
+      h("div", { class: "acoes" },
+        h("button", { class: "peq sec", onclick: async () => {
+          await sb.from("feedback").update({ resolvido: !f.resolvido }).eq("id", f.id); vFeedback();
+        } }, f.resolvido ? "Reabrir" : "Marcar tratado"),
+        h("button", { class: "peq perigo", onclick: async () => {
+          if (!confirm("Apagar este feedback?")) return;
+          await sb.from("feedback").delete().eq("id", f.id); vFeedback();
+        } }, "Apagar")))),
+  );
+}
+
 // ---------- arranque ----------
+document.getElementById("btn-feedback").addEventListener("click", abrirFeedback);
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
 sb.auth.onAuthStateChange((ev) => { if (ev === "SIGNED_OUT") ecraLogin(); });
 arrancar().catch((e) => mostrar(h("p", { class: "erro" }, "Erro: " + e.message)));

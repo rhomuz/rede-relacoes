@@ -55,3 +55,7 @@ code { word-break:break-all; }
 .gravar { position:sticky; bottom:76px; }
 .cartao a, .item a { color: var(--azul2); }
 [hidden] { display: none !important; }
+#btn-feedback { position:fixed; right:14px; bottom:84px; width:48px; height:48px; border-radius:50%; padding:0; font-size:1.3rem;
+  background:#fff; color:var(--azul); border:1px solid var(--linha); box-shadow:0 2px 8px rgba(0,0,0,.12); z-index:6; }
+.modal-fundo { position:fixed; inset:0; background:rgba(0,0,0,.35); display:flex; align-items:flex-end; justify-content:center; z-index:20; padding:12px; }
+.modal { width:100%; max-width:560px; margin-bottom:12px; }
