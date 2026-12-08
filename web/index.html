@@ -2,8 +2,8 @@
 <html lang="pt-PT">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#1f3a5f">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#f4f5f7">
   <title>Rede</title>
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon-192.png">
@@ -12,17 +12,27 @@
 </head>
 <body>
   <header id="topo" hidden>
-    <h1>Rede</h1>
+    <button id="btn-voltar" class="icone" hidden aria-label="Voltar">
+      <svg viewBox="0 0 24 24" width="24" height="24"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </button>
+    <h1 id="titulo">Rede</h1>
     <span id="estado-rede"></span>
+    <button id="btn-feedback" class="icone" aria-label="Enviar feedback sobre a app" title="Feedback">
+      <svg viewBox="0 0 24 24" width="22" height="22"><path d="M4 5h16v11H9l-5 4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+    </button>
   </header>
   <main id="app"><p class="centro">A carregar…</p></main>
   <nav id="menu" hidden>
-    <a href="#captar" data-v="captar">＋ Captar</a>
-    <a href="#pesquisar" data-v="pesquisar">⌕ Pesquisar</a>
-    <a href="#lista" data-v="lista">☰ Rede</a>
-    <a href="#mais" data-v="mais">⋯</a>
+    <a href="#captar" data-v="captar">
+      <svg viewBox="0 0 24 24" width="24" height="24"><rect x="9" y="3" width="6" height="11" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M5.5 11a6.5 6.5 0 0013 0M12 17.5V21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      <span>Registar</span></a>
+    <a href="#procurar" data-v="procurar">
+      <svg viewBox="0 0 24 24" width="24" height="24"><circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M15.5 15.5L21 21" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      <span>Procurar</span></a>
+    <a href="#mais" data-v="mais">
+      <svg viewBox="0 0 24 24" width="24" height="24"><circle cx="5" cy="12" r="2" fill="currentColor"/><circle cx="12" cy="12" r="2" fill="currentColor"/><circle cx="19" cy="12" r="2" fill="currentColor"/></svg>
+      <span>Mais</span></a>
   </nav>
-  <button id="btn-feedback" hidden title="Feedback" aria-label="Feedback">💬</button>
   <div id="aviso" hidden></div>
   <script type="module" src="app.js"></script>
 </body>
