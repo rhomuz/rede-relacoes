@@ -1,0 +1,7 @@
+project_id = "app-relacoes"
+
+[functions.extrair]
+verify_jwt = true
+
+[functions.pesquisar]
+verify_jwt = true
