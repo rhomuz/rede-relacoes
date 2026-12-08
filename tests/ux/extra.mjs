@@ -1,0 +1,16 @@
+import { arrancar } from "./harness.mjs";
+const out = process.argv[2];
+const foto = async (page, n, full = false) => { await page.waitForTimeout(400); await page.screenshot({ path: `${out}/${n}.png`, fullPage: full }); };
+let { page, url, fechar } = await arrancar({ larg: 1 });
+await page.goto(url + "#procurar"); await foto(page, "x-procurar-vazio");
+await page.goto(url + "#mais"); await foto(page, "x-mais");
+await page.goto(url + "#procurar"); await page.fill("input[type=search]", "Bruno"); await page.waitForTimeout(300);
+await page.click("a.linha-item:has-text('Bruno Costa')"); await page.click("button:has-text('Editar')"); await foto(page, "x-editar");
+await page.evaluate(() => localStorage.setItem("mock-sem-sessao", "1")); await page.reload(); await foto(page, "x-login");
+await fechar();
+({ page, url, fechar } = await arrancar({ semear: false, larg: 1 }));
+await foto(page, "x-vazio-registar");
+await page.goto(url + "#procurar"); await foto(page, "x-vazio-procurar");
+await page.setViewportSize({ width: 360, height: 700 });
+await page.goto(url + "#captar"); await foto(page, "x-360");
+await fechar();
