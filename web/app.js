@@ -597,6 +597,10 @@ function vImportar() {
         const id = existentes.get(e.tipo + "|" + normalizar(e.nome).trim());
         if (id && !e.id) { e.id = id; reaproveitadas++; }
       }
+      // Ligações que já existem (mesmas pontas e tipo) não são repetidas.
+      const idDe = (ref) => ref === "eu" ? euId : cap.entidades.find((e) => e.ref === ref)?.id;
+      const ja = new Set(rede.relacoes.map((r) => `${r.origem_id}|${r.destino_id}|${normalizar(r.tipo)}`));
+      cap.relacoes = cap.relacoes.filter((r) => !ja.has(`${idDe(r.origem)}|${idDe(r.destino)}|${normalizar(r.tipo)}`));
       const { data, error } = await sb.rpc("gravar_captura", { p: cap });
       if (error) { botao.disabled = false; return aviso("Erro a importar: " + error.message, true); }
       novas += data.entidades_novas; rels += data.relacoes;

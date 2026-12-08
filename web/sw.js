@@ -1,6 +1,6 @@
 // Service worker mínimo: permite instalar a app e abrir o ecrã de captura sem rede.
 // Rede primeiro (para receber sempre a versão nova), cache como recurso.
-const CACHE = "rede-v5";
+const CACHE = "rede-v6";
 const BASE = ["./", "index.html", "styles.css", "app.js", "config.js", "lib/caminhos.js", "lib/candidatos.js",
   "manifest.webmanifest", "icons/icon-192.png"];
 
