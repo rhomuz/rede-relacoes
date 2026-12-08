@@ -1,5 +1,5 @@
 -- Corre contra Postgres local com stubs de auth (ver tests/README). Falha com erro se algo não bate.
-grant select, insert, update, delete on all tables in schema public to authenticated;
+-- (permissões dadas pela migração 20261208191500)
 insert into auth.users values ('11111111-1111-1111-1111-111111111111'), ('22222222-2222-2222-2222-222222222222');
 set role authenticated;
 
