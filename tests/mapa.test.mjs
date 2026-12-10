@@ -47,3 +47,22 @@ test("dispor: sem sobreposições fortes", () => {
   for (let i = 0; i < pos.length; i++) for (let j = i + 1; j < pos.length; j++) min = Math.min(min, Math.hypot(pos[i].x - pos[j].x, pos[i].y - pos[j].y));
   assert.ok(min > 25, "distância mínima " + min);
 });
+
+test("duplicados apanham nomes parecidos", () => {
+  const P = (id, nome) => E(id, "pessoa", nome);
+  const l = [P("a", "Bruno Maia (Exemplo)"), P("b", "Bruno Maia"), P("c", "Rui Silva"), P("d", "Rui Pedro Silva"), P("e", "Bruno Ferreira"), P("f", "Rui Costa")];
+  const pares = duplicados(l).map((p) => p.map((e) => e.id).sort().join(""));
+  assert.deepEqual(pares.sort(), ["ab", "cd"]);
+});
+
+test("disporGrupos: membros do mesmo grupo ficam juntos", async () => {
+  const { disporGrupos } = await import("../web/lib/mapa.js");
+  const itens = [...Array.from({ length: 12 }, (_, i) => ({ chave: "a" + i, tipo: "pessoa", tamanho: 24, rotulo: 40, grupo: "A" })),
+    ...Array.from({ length: 12 }, (_, i) => ({ chave: "b" + i, tipo: "pessoa", tamanho: 24, rotulo: 40, grupo: "B" })),
+    ...Array.from({ length: 6 }, (_, i) => ({ chave: "s" + i, tipo: "pessoa", tamanho: 30, rotulo: 40 }))];
+  const { pos, manchas } = disporGrupos(itens, 500, 550);
+  const A = manchas.find((m) => m.grupo === "A"), B = manchas.find((m) => m.grupo === "B");
+  const dentro = (m, k) => Math.hypot(pos.get(k).x - m.x, pos.get(k).y - m.y) <= m.r;
+  for (let i = 0; i < 12; i++) { assert.ok(dentro(A, "a" + i)); assert.ok(dentro(B, "b" + i)); }
+  assert.ok(Math.hypot(A.x - B.x, A.y - B.y) > 40, "manchas separadas");
+});

@@ -2,7 +2,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } from "./config.js";
 import { encontrarCaminhos, filtrarEntidades } from "./lib/caminhos.js";
 import { mencionadas, normalizar } from "./lib/candidatos.js";
-import { niveis, vizinhos, circulos, dispor, sectorLargo, SECTORES, duplicados, chaveNome, chavePar } from "./lib/mapa.js";
+import { niveis, vizinhos, circulos, dispor, disporGrupos, sectorLargo, SECTORES, duplicados, chaveNome, chavePar } from "./lib/mapa.js";
 
 const sb = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
 const app = document.getElementById("app");
@@ -619,6 +619,12 @@ const rotuloNo = (e) => {
 const iniciaisNo = (e) => e.tipo === "pessoa" ? iniciais(e.nome) : (e.nome.replace(/[^\p{L}\p{N} ]/gu, "").split(/\s+/).filter(Boolean).slice(0, 2).map((p) => p[0]).join("") || "?").toUpperCase();
 const svgEl = (n, a = {}) => { const x = document.createElementNS("http://www.w3.org/2000/svg", n); for (const k in a) x.setAttribute(k, a[k]); return x; };
 
+/** Cada grupo à volta de mim é mancha leve (aberto) ou círculo fechado. Grupos grandes começam fechados. */
+const modoGrupo = {
+  ler: () => JSON.parse(localStorage.getItem("modo-grupos") ?? "{}"),
+  definir(nome, modo) { localStorage.setItem("modo-grupos", JSON.stringify({ ...this.ler(), [nome]: modo })); },
+  fechado(c) { const m = this.ler()[c.nome]; return m ? m === "fechado" : c.membros.length > 40; },
+};
 /** O que está no centro do mapa e à volta. */
 function vistaMapa() {
   const topo = estadoProcura.pilha.at(-1) ?? { id: euId };
@@ -631,7 +637,12 @@ function vistaMapa() {
   if (!centro) { estadoProcura.pilha = []; return vistaMapa(); }
   if (centro.id !== euId) return { centro, itens: vizinhos(rede, centro.id).map((v) => ({ v })) };
   const { circulos: cs, soltos } = circulos(rede, euId);
-  return { centro, itens: [...cs.map((c) => ({ c })), ...soltos.map((v) => ({ v }))] };
+  const itens = [];
+  for (const c of cs) {
+    if (modoGrupo.fechado(c)) itens.push({ c });
+    else for (const v of c.membros) itens.push({ v, grupo: c.nome });
+  }
+  return { centro, itens: [...itens, ...soltos.map((v) => ({ v }))] };
 }
 
 function vProcurar() {
@@ -699,10 +710,13 @@ function vProcurar() {
   function desenharMapa(acesos) {
     const W = mapa.clientWidth || Math.min(innerWidth, 640), H = Math.round(W * 1.1);
     mapa.style.height = H + "px";
-    const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, "aria-hidden": "true" });
-    const cx = W / 2, cy = H / 2, R = W / 2 - 34;
-    for (const f of [0.52, 0.78, 0.95]) svg.append(svgEl("circle", { class: "anel", cx, cy, r: R * f }));
     const { centro, circulo, itens } = vistaMapa();
+    // Plano virtual maior quando há muitos pontos; começa encaixado no ecrã e dá para fazer zoom.
+    const k = Math.max(1, Math.sqrt(itens.length / 22));
+    const PW = Math.round(W * k), PH = Math.round(H * k);
+    const svg = svgEl("svg", { viewBox: `0 0 ${PW} ${PH}`, width: PW, height: PH, "aria-hidden": "true" });
+    const cx = PW / 2, cy = PH / 2, R = Math.min(PW, PH) / 2 - 30;
+    for (const f of [0.55, 0.8, 0.95]) svg.append(svgEl("circle", { class: "anel", cx, cy, r: R * f }));
     const filtrar = !!acesos;
     const corresponde = (id) => acesos?.has(id);
     // Quem está no caminho até cada alvo (para acender também a pessoa a quem pedir).
@@ -710,20 +724,37 @@ function vProcurar() {
     if (acesos) for (const id of [...acesos].slice(0, 30)) for (const n of melhorCaminho(id)?.nos ?? []) noCaminho.add(n);
     const perto = (id) => corresponde(id) || noCaminho.has(id) || vizinhos(rede, id).some((w) => corresponde(w.e.id));
     const chave = (i) => i.c ? "c:" + i.c.nome : i.v.e.id;
-    const pos = dispor(itens.map((i) => ({
-      chave: chave(i), tipo: i.c ? "circulo" : i.v.e.tipo === "pessoa" ? "pessoa" : "outro",
-      tamanho: i.c ? 40 + Math.sqrt(i.c.membros.length) * 4 : 30,
-      rotulo: Math.min((i.c ? i.c.nome : rotuloNo(i.v.e)).length, 16) * 6.2,
-    })), W, H);
+    const tamGrupo = new Map(); for (const i of itens) if (i.grupo) tamGrupo.set(i.grupo, (tamGrupo.get(i.grupo) ?? 0) + 1);
+    const { pos, manchas } = disporGrupos(itens.map((i) => ({
+      chave: chave(i), grupo: i.grupo, tipo: i.c ? "circulo" : i.v.e.tipo === "pessoa" ? "pessoa" : "outro",
+      tamanho: i.c ? 40 + Math.sqrt(i.c.membros.length) * 4 : i.grupo ? (tamGrupo.get(i.grupo) > 12 ? 34 : 26) : 30,
+      rotulo: i.grupo && tamGrupo.get(i.grupo) > 12 ? 0 : Math.min((i.c ? i.c.nome : rotuloNo(i.v.e)).length, 16) * 6.2,
+    })), PW, PH);
     const nosEl = [];
-    itens.forEach((i, k) => {
+    // Manchas: a empresa como fundo leve; toca no nome para a fechar em círculo.
+    for (const m of manchas) {
+      const membros = itens.filter((i) => i.grupo === m.grupo);
+      const ok = !filtrar || membros.some((i) => perto(i.v.e.id));
+      const mx = cx + m.x, my = cy + m.y;
+      const ang = Math.atan2(m.y, m.x), r = Math.hypot(m.x, m.y);
+      const qx = (cx + mx) / 2 + Math.cos(ang + Math.PI / 2) * r * 0.08, qy = (cy + my) / 2 + Math.sin(ang + Math.PI / 2) * r * 0.08;
+      svg.append(svgEl("path", { class: "aresta n1 grupo" + (ok ? "" : " apagada"), d: `M${cx},${cy} Q${qx},${qy} ${mx},${my}` }));
+      svg.append(svgEl("circle", { class: "mancha" + (ok ? "" : " apagada"), cx: mx, cy: my, r: m.r }));
+      const rot = h("button", { type: "button", class: "rotulo-mancha" + (ok ? "" : " apagado"), onclick: () => menuGrupo(m.grupo, membros.length) },
+        m.grupo, h("b", {}, membros.length));
+      rot.style.left = mx + "px"; rot.style.top = my - m.r + "px";
+      nosEl.push(rot);
+    }
+    itens.forEach((i, n) => {
       const p = pos.get(chave(i)); const x = cx + p.x, y = cy + p.y;
       const ok = !filtrar || (i.c ? i.c.membros.some((m) => perto(m.e.id)) : perto(i.v.e.id));
-      const ang = Math.atan2(p.y, p.x), r = Math.hypot(p.x, p.y);
-      const mx = (cx + x) / 2 + Math.cos(ang + Math.PI / 2) * r * 0.08, my = (cy + y) / 2 + Math.sin(ang + Math.PI / 2) * r * 0.08;
-      const nivelAresta = i.c ? 1 : Math.max(nivelDe(i.v.e.id), centro ? nivelDe(centro.id) : 1, 1);
-      svg.append(svgEl("path", { class: "aresta n" + Math.min(nivelAresta, 4) + (ok ? "" : " apagada"), d: `M${cx},${cy} Q${mx},${my} ${x},${y}`,
-        "stroke-dasharray": !i.c && i.v.tempo === "passado" ? "4 4" : "" }));
+      if (!i.grupo) {
+        const ang = Math.atan2(p.y, p.x), r = Math.hypot(p.x, p.y);
+        const mx = (cx + x) / 2 + Math.cos(ang + Math.PI / 2) * r * 0.08, my = (cy + y) / 2 + Math.sin(ang + Math.PI / 2) * r * 0.08;
+        const nivelAresta = i.c ? 1 : Math.max(nivelDe(i.v.e.id), centro ? nivelDe(centro.id) : 1, 1);
+        svg.append(svgEl("path", { class: "aresta n" + Math.min(nivelAresta, 4) + (ok ? "" : " apagada"), d: `M${cx},${cy} Q${mx},${my} ${x},${y}`,
+          "stroke-dasharray": !i.c && i.v.tempo === "passado" ? "4 4" : "" }));
+      }
       let no;
       if (i.c) {
         const tam = Math.round(40 + Math.sqrt(i.c.membros.length) * 4);
@@ -732,11 +763,12 @@ function vProcurar() {
           h("span", { class: "disco", style: `width:${tam}px;height:${tam}px` }, i.c.membros.length), h("span", { class: "nome" }, i.c.nome));
       } else {
         const e = i.v.e;
-        no = h("button", { type: "button", class: `no ${e.tipo} ${e.e_eu ? "eu" : classeNivel(e.id)}${i.v.tempo === "passado" ? " passado" : ""}${ok ? "" : " apagado"}${filtrar && corresponde(e.id) ? " aceso" : ""}`,
+        const grande = i.grupo && tamGrupo.get(i.grupo) > 12;
+        no = h("button", { type: "button", class: `no ${e.tipo} ${e.e_eu ? "eu" : classeNivel(e.id)}${i.grupo ? " membro" : ""}${grande ? " so-perto" : ""}${i.v.tempo === "passado" ? " passado" : ""}${ok ? "" : " apagado"}${filtrar && corresponde(e.id) ? " aceso" : ""}`,
           "aria-label": e.e_eu ? euNome : e.nome, "data-id": e.id, onclick: () => (e.e_eu ? voltarA(0) : ir({ id: e.id })) },
           h("span", { class: "disco" }, e.e_eu ? euNome : iniciaisNo(e)), !e.e_eu && h("span", { class: "nome" }, rotuloNo(e)));
       }
-      no.style.left = x + "px"; no.style.top = y + "px"; no.style.animationDelay = k * 12 + "ms";
+      no.style.left = x + "px"; no.style.top = y + "px"; no.style.animationDelay = Math.min(n, 60) * 10 + "ms";
       nosEl.push(no);
     });
     const c = circulo
@@ -745,7 +777,21 @@ function vProcurar() {
           onclick: () => { location.hash = "ficha/" + centro.id; } },
           h("span", { class: "disco" }, centro.e_eu ? euNome : iniciaisNo(centro)), !centro.e_eu && h("span", { class: "nome" }, centro.nome));
     c.style.left = cx + "px"; c.style.top = cy + "px";
-    mapa.replaceChildren(svg, ...nosEl, c);
+    const plano = h("div", { class: "plano" }, svg, ...nosEl, c);
+    plano.style.width = PW + "px"; plano.style.height = PH + "px";
+    const repor = h("button", { type: "button", class: "repor-zoom", "aria-label": "Ver tudo", hidden: true }, "⤢");
+    mapa.replaceChildren(plano, repor);
+    zoomMapa(mapa, plano, repor, W / PW, JSON.stringify(estadoProcura.pilha.at(-1) ?? "eu") + PW);
+  }
+
+  /** Toque no nome de uma mancha: fechar em círculo ou ver só esse grupo. */
+  function menuGrupo(nome, n) {
+    const f = folha(nome + " · " + n);
+    junta(f.caixa,
+      h("button", { type: "button", class: "opcao", onclick: () => { modoGrupo.definir(nome, "fechado"); f.fechar(); desenhar(); } },
+        h("span", { class: "ico" }, "●"), h("span", { class: "corpo" }, h("b", {}, "Fechar em círculo"), h("span", { class: "sub" }, "Fica uma só bola com o número. Podes voltar a abrir."))),
+      h("button", { type: "button", class: "opcao", onclick: () => { f.fechar(); ir({ circulo: nome }); } },
+        h("span", { class: "ico" }, "◎"), h("span", { class: "corpo" }, h("b", {}, "Ver só este grupo"), h("span", { class: "sub" }, "Abre o grupo com as pessoas à volta."))));
   }
 
   function linhaLigacao(v) {
@@ -807,7 +853,9 @@ function vProcurar() {
         h("button", { type: "button", onclick: () => folhaJuntarOuLigar(dups[0][0], dups[0][1], dups.slice(1)) }, "Rever")),
       h("div", { class: "cab-lista" },
         h("h2", {}, circulo ? circulo.nome : centro.e_eu ? "As tuas ligações" : "Ligações de " + primeiroNome(centro)),
-        centro && !centro.e_eu ? h("a", { class: "botao sec peq", href: "#ficha/" + centro.id }, "Abrir ficha") : h("span", {}, total)),
+        circulo && estadoProcura.pilha.length === 1
+          ? h("button", { type: "button", class: "sec peq", onclick: () => { modoGrupo.definir(circulo.nome, "aberto"); voltarA(0); } }, "Abrir no mapa")
+          : centro && !centro.e_eu ? h("a", { class: "botao sec peq", href: "#ficha/" + centro.id }, "Abrir ficha") : h("span", {}, total)),
       itens.length ? h("div", { class: "lista" }, ordenados.map((i) => i.c ? linhaCirculo(i.c) : linhaLigacao(i.v)))
         : h("div", { class: "vazio" }, h("p", {}, "A rede ainda está vazia."), h("a", { class: "botao principal", href: "#captar" }, "Registar a primeira pessoa")),
     ]));
@@ -825,8 +873,92 @@ function vProcurar() {
   redesenharProcurar = desenhar;
 }
 let redesenharProcurar = null;
+/** Volta a desenhar o ecrã atual (mapa ou ficha) depois de mudar a rede. */
+function redesenharAtual(sai, fica) {
+  if (sai && location.hash.includes(sai)) { location.hash = location.hash.replace(sai, fica); return; }
+  if (redesenharProcurar) redesenharProcurar(); else if (location.hash.startsWith("#ficha/")) router();
+}
+
+/** Ficha → "Juntar com…": procura a outra entrada pelo nome (sugere as parecidas). */
+function escolherParaJuntar(e) {
+  const procura = h("input", { type: "search", placeholder: "Nome da outra entrada", autocomplete: "off", enterkeyhint: "search" });
+  const lista = h("div", { class: "lista" });
+  const sugeridas = duplicados(rede.entidades).filter((p) => p.some((x) => x.id === e.id)).map((p) => p.find((x) => x.id !== e.id));
+  const desenhar = () => {
+    const q = procura.value.trim();
+    const l = (q ? procurarLocal(q) : sugeridas).filter((x) => x.id !== e.id && !x.e_eu).slice(0, 8);
+    lista.hidden = !l.length;
+    lista.replaceChildren(...l.map((x) => h("button", { type: "button", class: "linha-item", onclick: () => { f.fechar(); folhaJuntarOuLigar(e, x); } },
+      avatar(x), h("span", { class: "corpo" }, h("b", {}, x.nome), h("span", { class: "sub" }, contextoCurto(x))), grau(x.id))));
+  };
+  const f = folha("Juntar " + primeiroNome(e) + " com…",
+    h("p", { class: "pequeno" }, sugeridas.length ? "Parecidas com este nome. Ou procura outra:" : "Escreve o nome da outra entrada."),
+    procura, h("div", { style: "height:8px" }), lista);
+  procura.addEventListener("input", desenhar);
+  desenhar();
+  setTimeout(() => procura.focus(), 50);
+}
 
 // ---------- juntar duplicados / criar ligação (arrastar um nó para cima de outro) ----------
+/** Zoom com dois dedos (e arrastar o mapa quando está ampliado). Guarda o zoom enquanto a vista é a mesma. */
+let zoomGuardado = { chave: null, s: 1, tx: 0, ty: 0 };
+let pararZoom = null;
+function zoomMapa(mapa, plano, repor, encaixe, chave) {
+  pararZoom?.abort(); pararZoom = new AbortController();
+  const signal = pararZoom.signal;
+  let z = zoomGuardado.chave === chave ? zoomGuardado : { chave, s: encaixe, tx: 0, ty: 0 };
+  const W = mapa.clientWidth, H = mapa.clientHeight, PW = plano.offsetWidth, PH = plano.offsetHeight;
+  const limitar = () => {
+    z.s = Math.max(encaixe, Math.min(1.8, z.s));
+    z.tx = Math.min(0, Math.max(W - PW * z.s, z.tx)); z.ty = Math.min(0, Math.max(H - PH * z.s, z.ty));
+    if (PW * z.s < W) z.tx = (W - PW * z.s) / 2;
+    if (PH * z.s < H) z.ty = (H - PH * z.s) / 2;
+  };
+  const aplicar = () => {
+    limitar();
+    plano.style.transform = `translate(${z.tx}px,${z.ty}px) scale(${z.s})`;
+    const ampliado = z.s > encaixe * 1.05;
+    mapa.classList.toggle("ampliado", ampliado);
+    mapa.classList.toggle("perto", z.s >= 0.8);
+    repor.hidden = !ampliado;
+    mapa.dataset.escala = z.s;
+    zoomGuardado = z;
+  };
+  aplicar();
+  repor.onclick = () => { z = { chave, s: encaixe, tx: 0, ty: 0 }; aplicar(); };
+  const dedos = new Map();
+  let inicio = null;
+  const local = (e) => { const b = mapa.getBoundingClientRect(); return { x: e.clientX - b.left, y: e.clientY - b.top }; };
+  mapa.addEventListener("pointerdown", (e) => {
+    dedos.set(e.pointerId, local(e));
+    if (dedos.size === 2) {
+      const [a, b] = [...dedos.values()];
+      inicio = { d: Math.hypot(a.x - b.x, a.y - b.y), m: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, ...z };
+    } else if (dedos.size === 1) inicio = { p: local(e), ...z, moveu: false };
+  }, { signal });
+  window.addEventListener("pointermove", (e) => {
+    if (!dedos.has(e.pointerId) || mapa.classList.contains("modo-arrastar")) return;
+    dedos.set(e.pointerId, local(e));
+    if (dedos.size === 2 && inicio?.d) {
+      const [a, b] = [...dedos.values()];
+      const d = Math.hypot(a.x - b.x, a.y - b.y), m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+      const s = Math.max(encaixe, Math.min(1.8, inicio.s * d / inicio.d));
+      z = { chave, s, tx: m.x - (inicio.m.x - inicio.tx) * s / inicio.s, ty: m.y - (inicio.m.y - inicio.ty) * s / inicio.s };
+      aplicar();
+    } else if (dedos.size === 1 && inicio?.p && mapa.classList.contains("ampliado")) {
+      const p = local(e);
+      if (Math.hypot(p.x - inicio.p.x, p.y - inicio.p.y) > 8) inicio.moveu = true;
+      if (inicio.moveu) { z = { ...z, tx: inicio.tx + p.x - inicio.p.x, ty: inicio.ty + p.y - inicio.p.y }; aplicar(); }
+    }
+  }, { signal });
+  const largar = (e) => {
+    if (inicio?.moveu || dedos.size === 2) { mapa.dataset.panou = "1"; setTimeout(() => delete mapa.dataset.panou, 60); }
+    dedos.delete(e.pointerId); if (!dedos.size) inicio = null;
+  };
+  window.addEventListener("pointerup", largar, { signal }); window.addEventListener("pointercancel", largar, { signal });
+  mapa.addEventListener("click", (e) => { if (mapa.dataset.panou) { e.stopPropagation(); e.preventDefault(); } }, { capture: true, signal });
+}
+
 let pararArrastar = null;
 function mapaArrastavel(mapa) {
   pararArrastar?.abort(); pararArrastar = new AbortController();
@@ -835,20 +967,24 @@ function mapaArrastavel(mapa) {
   let arr = null;
   mapa.addEventListener("contextmenu", (ev) => ev.preventDefault());
   mapa.addEventListener("pointerdown", (ev) => {
-    const no = ev.target.closest(".no[data-id]"); if (!no || no.classList.contains("eu")) return;
+    const no = ev.target.closest(".no[data-id]"); if (!no || no.classList.contains("eu") || !ev.isPrimary) return;
     const inicio = { x: ev.clientX, y: ev.clientY };
     const tempo = setTimeout(() => {
       arr = { no, x0: parseFloat(no.style.left), y0: parseFloat(no.style.top), inicio, alvo: null };
       no.classList.add("a-arrastar"); mapa.classList.add("modo-arrastar"); navigator.vibrate?.(25);
     }, 380);
-    const fim = () => { clearTimeout(tempo); window.removeEventListener("pointermove", mexeu); window.removeEventListener("pointerup", fim); window.removeEventListener("pointercancel", fim); };
-    const mexeu = (e) => { if (!arr && Math.hypot(e.clientX - inicio.x, e.clientY - inicio.y) > 8) fim(); };
+    const fim = () => { clearTimeout(tempo); window.removeEventListener("pointermove", mexeu); window.removeEventListener("pointerup", fim);
+      window.removeEventListener("pointercancel", fim); window.removeEventListener("pointerdown", outroDedo); };
+    const mexeu = (e) => { if (!arr && (!e.isPrimary || Math.hypot(e.clientX - inicio.x, e.clientY - inicio.y) > 8)) fim(); };
+    const outroDedo = (e) => { if (e.pointerId !== ev.pointerId && !arr) fim(); }; // dois dedos = zoom, não arrastar
+    window.addEventListener("pointerdown", outroDedo);
     window.addEventListener("pointermove", mexeu); window.addEventListener("pointerup", fim); window.addEventListener("pointercancel", fim);
   });
   mapa.addEventListener("touchmove", (ev) => { if (arr) ev.preventDefault(); }, { passive: false });
   addEventListener("pointermove", (ev) => {
     if (!arr || !mapa.isConnected) return;
-    arr.no.style.left = arr.x0 + ev.clientX - arr.inicio.x + "px"; arr.no.style.top = arr.y0 + ev.clientY - arr.inicio.y + "px";
+    const s = parseFloat(mapa.dataset.escala) || 1;
+    arr.no.style.left = arr.x0 + (ev.clientX - arr.inicio.x) / s + "px"; arr.no.style.top = arr.y0 + (ev.clientY - arr.inicio.y) / s + "px";
     arr.no.style.pointerEvents = "none";
     const sob = document.elementFromPoint(ev.clientX, ev.clientY)?.closest("[data-id]");
     mapa.querySelectorAll(".alvo").forEach((x) => x.classList.remove("alvo"));
@@ -893,7 +1029,7 @@ function folhaJuntarOuLigar(a, b, seguintes = []) {
       const tipo = outro.value.trim() || ed.tipo;
       const { error } = await sb.from("relacoes").insert({ origem_id: o.id, destino_id: d.id, tipo, tempo: "atual", forca: "media" });
       if (error) return aviso("Erro: " + error.message, true);
-      f.fechar(); await carregarRede(); redesenharProcurar?.(); aviso(`Ligação criada: ${nomeCurto(o)} ${tipo} ${nomeCurto(d)}`);
+      f.fechar(); await carregarRede(); redesenharAtual(); aviso(`Ligação criada: ${nomeCurto(o)} ${tipo} ${nomeCurto(d)}`);
     } }, "Guardar ligação"));
   const mesma = a.tipo === b.tipo && !a.e_eu && !b.e_eu;
   const opcao = (ic, titulo, sub, onclick) => h("button", { type: "button", class: "opcao", onclick }, h("span", { class: "ico" }, ic),
@@ -905,7 +1041,7 @@ function folhaJuntarOuLigar(a, b, seguintes = []) {
     opcao("↔", "Criar ligação entre eles", "Escolhe o tipo de ligação.", (ev) => { formLigar.hidden = false; ev.currentTarget.hidden = true; }),
     formLigar,
     seguintes.length > 0 || duplicados([a, b]).length > 0
-      ? h("button", { class: "texto largo", onclick: () => { dupIgnorados.juntar(chavePar(a, b)); f.fechar(); redesenharProcurar?.();
+      ? h("button", { class: "texto largo", onclick: () => { dupIgnorados.juntar(chavePar(a, b)); f.fechar(); redesenharAtual();
           if (seguintes.length) folhaJuntarOuLigar(seguintes[0][0], seguintes[0][1], seguintes.slice(1)); } }, seguintes.length ? "Não são · ver o próximo" : "Não são a mesma")
       : null);
 }
@@ -923,7 +1059,7 @@ function juntarComDesfazer(a, b, seguintes = []) {
   rede.entidades = rede.entidades.filter((e) => e.id !== sai.id);
   fica.nome = nome;
   NIVEL = niveis(rede.relacoes, euId);
-  redesenharProcurar?.();
+  redesenharAtual(sai.id, fica.id);
   let gravado = false;
   const gravar = async () => {
     if (gravado) return; gravado = true;
@@ -931,13 +1067,13 @@ function juntarComDesfazer(a, b, seguintes = []) {
     const { error } = await sb.rpc("fundir_entidades", { manter: fica.id, remover: sai.id });
     if (!error && nome !== antes.entidades.find((e) => e.id === fica.id)?.nome) await sb.from("entidades").update({ nome }).eq("id", fica.id);
     if (error) aviso("Erro a juntar: " + error.message, true);
-    await carregarRede(); if (location.hash.startsWith("#procurar") || !location.hash) redesenharProcurar?.();
+    await carregarRede(); if (!document.querySelector(".folha-fundo")) redesenharAtual();
   };
   addEventListener("pagehide", gravar);
   const t = setTimeout(gravar, 5000);
   avisoComAcao("Juntado em " + nome, "Desfazer", () => {
     if (gravado) return; gravado = true; clearTimeout(t); removeEventListener("pagehide", gravar);
-    rede = antes; NIVEL = niveis(rede.relacoes, euId); redesenharProcurar?.();
+    rede = antes; NIVEL = niveis(rede.relacoes, euId); redesenharAtual();
   });
   if (seguintes.length) setTimeout(() => folhaJuntarOuLigar(seguintes[0][0], seguintes[0][1], seguintes.slice(1)), 700);
 }
@@ -989,6 +1125,7 @@ function vFicha(id) {
       h("button", { class: "sec", onclick: () => {
         sessionStorage.setItem("rascunho", (e.e_eu ? "Eu " : e.nome + " ")); location.hash = "captar";
       } }, "＋ Registar sobre " + (e.e_eu ? "mim" : primeiroNome(e))),
+      !e.e_eu && h("button", { class: "sec", onclick: () => escolherParaJuntar(e) }, "Juntar com…"),
       h("button", { class: "sec", onclick: () => editarEntidadeGravada(e) }, "Editar")),
 
     !e.e_eu && h("section", {},
