@@ -306,3 +306,22 @@ button.opcao .corpo { display:flex; flex-direction:column; gap:2px; }
 #aviso.com-acao { display:flex; align-items:center; gap:16px; }
 #aviso button { background:none; color:#93c5fd; min-height:32px; padding:0 4px; }
 .form-ligar .seg button { flex:1 1 30%; }
+
+/* manchas por empresa e zoom */
+.mapa { touch-action:pan-y; }
+.mapa.ampliado { touch-action:none; }
+.mapa .plano { position:absolute; left:0; top:0; transform-origin:0 0; }
+.mapa .plano > svg { position:absolute; inset:0; }
+.mapa .mancha { fill:rgba(147,197,253,.07); stroke:rgba(147,197,253,.28); stroke-width:1.2; stroke-dasharray:3 4; transition:opacity .25s; }
+.mapa .mancha.apagada { opacity:.2; }
+.mapa .aresta.grupo { stroke-width:2.4; }
+.mapa .rotulo-mancha { position:absolute; transform:translate(-50%,-50%); min-height:24px; padding:0 9px; border-radius:99px; font-size:11px; font-weight:600;
+  background:#1b2f4d; color:#dbe7f6; border:1px solid rgba(147,197,253,.35); gap:5px; white-space:nowrap; z-index:2; }
+.mapa .rotulo-mancha b { color:#8fa3bf; font-weight:600; }
+.mapa .rotulo-mancha.apagado { opacity:.25; }
+.mapa .no.membro .disco { width:26px; height:26px; font-size:10px; }
+.mapa .no.so-perto .nome { display:none; }
+.mapa.perto .no.so-perto .nome { display:block; }
+.mapa .repor-zoom { position:absolute; right:12px; bottom:12px; width:40px; height:40px; min-height:0; padding:0; border-radius:50%;
+  background:rgba(255,255,255,.12); color:#fff; font-size:18px; z-index:3; }
+button.peq { min-height:36px; padding:0 14px; font-size:.85rem; }

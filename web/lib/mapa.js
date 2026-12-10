@@ -132,6 +132,82 @@ export function dispor(itens, W, H) {
   return new Map(pos.map((q) => [q.chave, { x: q.x, y: q.y }]));
 }
 
+/**
+ * Como dispor(), mas itens com o mesmo `grupo` ficam juntos (mancha leve da empresa por trás).
+ * Devolve { pos: Map(chave → {x,y}), manchas: [{grupo, x, y, r}] }.
+ * @param {{chave:string, tipo:string, tamanho:number, rotulo:number, grupo?:string}[]} itens
+ */
+export function disporGrupos(itens, W, H) {
+  const R = Math.min(W, H) / 2 - 30;
+  const grupos = new Map();
+  const blocos = []; // por ordem à volta do centro: um grupo inteiro ou um item solto
+  for (const it of itens) {
+    if (!it.grupo) { blocos.push({ itens: [it], peso: 1 }); continue; }
+    if (!grupos.has(it.grupo)) { const b = { grupo: it.grupo, itens: [], peso: 0 }; grupos.set(it.grupo, b); blocos.push(b); }
+    grupos.get(it.grupo).itens.push(it);
+  }
+  for (const b of blocos) if (b.grupo) b.peso = 1.2 + Math.sqrt(b.itens.length) * 1.1;
+  // Grupos e soltos alternados, para os grupos não ficarem todos do mesmo lado.
+  const gs = blocos.filter((b) => b.grupo).sort((a, b) => b.peso - a.peso), ss = blocos.filter((b) => !b.grupo);
+  const ordem = [];
+  const passo = gs.length ? Math.max(1, Math.floor(ss.length / gs.length)) : 0;
+  let si = 0;
+  for (const g of gs) { ordem.push(g); for (let k = 0; k < passo && si < ss.length; k++) ordem.push(ss[si++]); }
+  while (si < ss.length) ordem.push(ss[si++]);
+  const total = ordem.reduce((s, b) => s + b.peso, 0) || 1;
+  const pos = [];
+  let acc = 0;
+  for (const b of ordem) {
+    const ang = -Math.PI / 2 + ((acc + b.peso / 2) / total) * 2 * Math.PI;
+    acc += b.peso;
+    if (!b.grupo) {
+      const it = b.itens[0];
+      const r = (it.tipo === "circulo" ? 0.55 : it.tipo === "pessoa" ? 0.8 : 0.95) * R;
+      pos.push({ ...it, x: Math.cos(ang) * r, y: Math.sin(ang) * r, r0: r });
+      continue;
+    }
+    const rg = R * 0.62, ax = Math.cos(ang) * rg, ay = Math.sin(ang) * rg;
+    b.itens.forEach((it, k) => { // girassol à volta da âncora do grupo
+      const d = 15 * Math.sqrt(k + 0.5), a = k * 2.39996;
+      pos.push({ ...it, x: ax + Math.cos(a) * d, y: ay + Math.sin(a) * d, r0: null });
+    });
+  }
+  for (const q of pos) q.raio = Math.max(q.tamanho / 2 + 8, (q.rotulo ?? 0) / 2 + 2);
+  const raioCentro = 50;
+  for (let it = 0; it < 260; it++) {
+    const centros = new Map();
+    for (const q of pos) if (q.grupo) { const c = centros.get(q.grupo) ?? { x: 0, y: 0, n: 0 }; c.x += q.x; c.y += q.y; c.n++; centros.set(q.grupo, c); }
+    for (const q of pos) if (q.grupo) { const c = centros.get(q.grupo); q.x += (c.x / c.n - q.x) * 0.03; q.y += (c.y / c.n - q.y) * 0.03; }
+    for (let i = 0; i < pos.length; i++) for (let j = i + 1; j < pos.length; j++) {
+      const a = pos[i], b = pos[j];
+      const extra = a.grupo !== b.grupo ? 10 : 0; // espaço entre manchas
+      const dx = b.x - a.x, dy = (b.y - a.y) * 1.2; const d = Math.hypot(dx, dy) || 0.01;
+      const min = a.raio + b.raio + extra;
+      if (d < min) { const m = (min - d) / 2 / d; a.x -= dx * m; a.y -= dy * m / 1.2; b.x += dx * m; b.y += dy * m / 1.2; }
+    }
+    for (const q of pos) {
+      const d = Math.hypot(q.x, q.y) || 0.01;
+      const alvo = q.r0 != null ? Math.max(q.r0, raioCentro + q.raio) : Math.max(d, raioCentro + 30 + q.raio);
+      const nd = d + (alvo - d) * (q.r0 != null ? 0.06 : 1); q.x *= nd / d; q.y *= nd / d;
+      q.x = Math.max(-W / 2 + q.raio, Math.min(W / 2 - q.raio, q.x));
+      q.y = Math.max(-H / 2 + q.raio, Math.min(H / 2 - q.raio - 8, q.y));
+    }
+  }
+  const manchas = [];
+  for (const g of grupos.keys()) {
+    const l = pos.filter((q) => q.grupo === g);
+    let x = l.reduce((s, q) => s + q.x, 0) / l.length, y = l.reduce((s, q) => s + q.y, 0) / l.length;
+    const r = Math.max(...l.map((q) => Math.hypot(q.x - x, q.y - y) + 22));
+    // A mancha inteira tem de caber no plano: empurra o grupo para dentro se for preciso.
+    const dx = Math.max(0, -W / 2 + 4 - (x - r)) - Math.max(0, x + r - (W / 2 - 4));
+    const dy = Math.max(0, -H / 2 + 16 - (y - r)) - Math.max(0, y + r - (H / 2 - 4));
+    for (const q of l) { q.x += dx; q.y += dy; }
+    x += dx; y += dy;
+    manchas.push({ grupo: g, x, y, r });
+  }
+  return { pos: new Map(pos.map((q) => [q.chave, { x: q.x, y: q.y }])), manchas };
+}
+
 /** Sectores largos para os atalhos (o sector gravado é texto livre). */
 export const SECTORES = [
   ["Imobiliário e crédito", /imobil|credito|seguro|habita/],
@@ -154,20 +230,27 @@ export function sectorLargo(e) {
 
 /** Pares de entidades que parecem a mesma (nome igual, ignorando acentos e "Lda"/"S.A."). */
 const SUFIXOS = /\b(lda|limitada|unipessoal|s\.?a\.?|sa)\b/g;
-export const chaveNome = (n) => normalizar(n).replace(SUFIXOS, "").replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
+// Tira acentos, "Lda"/"S.A." e o que estiver entre parênteses ("Ana Lima (Clube)").
+export const chaveNome = (n) => normalizar(n).replace(/\([^)]*\)/g, " ").replace(SUFIXOS, "").replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
+/** Nomes parecidos: iguais depois de limpos, ou (pessoas) o mais curto, com 2+ palavras, está todo no mais longo
+ * e começa pelo mesmo nome ("Ivo Lameiro" / "Ivo Paulo Lameiro"). */
+export function parecidos(a, b) {
+  if (a.tipo !== b.tipo) return false;
+  const ka = chaveNome(a.nome), kb = chaveNome(b.nome);
+  if (ka === kb) return true;
+  if (a.tipo !== "pessoa") return false;
+  const [pc, pl] = [ka.split(" "), kb.split(" ")].sort((x, y) => x.length - y.length);
+  return pc.length >= 2 && pc[0] === pl[0] && pc.every((p) => pl.includes(p));
+}
 export function duplicados(entidades, ignorar = new Set()) {
-  const porChave = new Map();
-  for (const e of entidades) {
-    if (e.e_eu || e.sem_nome) continue;
-    const k = e.tipo + "|" + chaveNome(e.nome);
-    if (!porChave.has(k)) porChave.set(k, []);
-    porChave.get(k).push(e);
-  }
+  const l = entidades.filter((e) => !e.e_eu && !e.sem_nome);
   const pares = [];
-  for (const l of porChave.values()) for (let i = 0; i < l.length; i++) for (let j = i + 1; j < l.length; j++) {
+  for (let i = 0; i < l.length; i++) for (let j = i + 1; j < l.length; j++) {
+    if (!parecidos(l[i], l[j])) continue;
     const k = [l[i].id, l[j].id].sort().join("|");
     if (!ignorar.has(k)) pares.push([l[i], l[j]]);
   }
-  return pares;
+  // Nomes iguais primeiro.
+  return pares.sort((x, y) => (chaveNome(y[0].nome) === chaveNome(y[1].nome)) - (chaveNome(x[0].nome) === chaveNome(x[1].nome)));
 }
 export const chavePar = (a, b) => [a.id, b.id].sort().join("|");
