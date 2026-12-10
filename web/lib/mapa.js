@@ -233,7 +233,7 @@ const SUFIXOS = /\b(lda|limitada|unipessoal|s\.?a\.?|sa)\b/g;
 // Tira acentos, "Lda"/"S.A." e o que estiver entre parênteses ("Ana Lima (Clube)").
 export const chaveNome = (n) => normalizar(n).replace(/\([^)]*\)/g, " ").replace(SUFIXOS, "").replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
 /** Nomes parecidos: iguais depois de limpos, ou (pessoas) o mais curto, com 2+ palavras, está todo no mais longo
- * e começa pelo mesmo nome ("Rui Silva" / "Rui Pedro Silva"). */
+ * e começa pelo mesmo nome ("Ivo Lameiro" / "Ivo Paulo Lameiro"). */
 export function parecidos(a, b) {
   if (a.tipo !== b.tipo) return false;
   const ka = chaveNome(a.nome), kb = chaveNome(b.nome);

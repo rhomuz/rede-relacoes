@@ -50,7 +50,7 @@ test("dispor: sem sobreposições fortes", () => {
 
 test("duplicados apanham nomes parecidos", () => {
   const P = (id, nome) => E(id, "pessoa", nome);
-  const l = [P("a", "Bruno Maia (Exemplo)"), P("b", "Bruno Maia"), P("c", "Rui Silva"), P("d", "Rui Pedro Silva"), P("e", "Bruno Ferreira"), P("f", "Rui Costa")];
+  const l = [P("a", "Nuno Teixo (Exemplo)"), P("b", "Nuno Teixo"), P("c", "Ivo Lameiro"), P("d", "Ivo Paulo Lameiro"), P("e", "Nuno Varela"), P("f", "Ivo Barata")];
   const pares = duplicados(l).map((p) => p.map((e) => e.id).sort().join(""));
   assert.deepEqual(pares.sort(), ["ab", "cd"]);
 });
