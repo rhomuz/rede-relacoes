@@ -32,7 +32,7 @@ for (const c of CASOS) {
         await page.waitForSelector(".barra-fundo button:has-text('Gravar'), .barra-fundo button:has-text('Responde')");
         if (c.resposta) { await tocar(`.chip.escolha:has-text("${c.resposta}")`); await page.waitForTimeout(500); }
         if (await page.locator("button:has-text('Sim, é a mesma')").count()) await tocar("button:has-text('Sim, é a mesma')");
-        if (c.corrigir) { await tocar(".linha-item:has-text('madrinha')"); await tocar(".folha button:has-text('Forte')"); await tocar(".folha button:has-text('Feito')"); }
+        if (c.corrigir) { await tocar(".linha-item:has-text('madrinha')"); await tocar(".folha button:has-text('Passado')"); await tocar(".folha button:has-text('Feito')"); }
         if (c.tirar) { await tocar(`.linha-item:has(.avatar):has-text("${c.tirar}")`); await tocar(".folha button:has-text('Não registar')"); }
         if (c.renomear) { await tocar(`.linha-item:has-text("${c.renomear[0]}") >> nth=-1`); await escrever(".folha input >> nth=0", c.renomear[1]); await tocar(".folha button:has-text('Feito')"); }
         if (fotos && [8, 10, 16].includes(c.n)) await page.screenshot({ path: `${fotos}/caso${c.n}.png`, fullPage: true });
@@ -44,7 +44,7 @@ for (const c of CASOS) {
         ok = faltam.length === 0 && (!c.tirar || !d.entidades.some((e) => e.nome === c.tirar));
         if (c.n === 4) ok = ok && !d.entidades.some((e) => e.nome === "CEO da Solar Norte");
         if (c.n === 10) ok = ok && d.entidades.filter((e) => e.nome === "Bruno Costa").length === 1;
-        if (c.corrigir) ok = ok && d.relacoes.some((r) => r.tipo.startsWith("madrinha") && r.forca === "forte");
+        if (c.corrigir) ok = ok && d.relacoes.some((r) => r.tipo.startsWith("madrinha") && r.tempo === "passado");
         nota = faltam.length ? "faltam " + faltam.join(", ") : `${d.entidades.length - 1} entidades`;
       }
     } else if (c.tipo === "pesquisa") {
@@ -72,6 +72,12 @@ for (const c of CASOS) {
     } else if (c.tipo === "gestao") {
       if (c.nota) { await abrir(c.nome); await escrever("input[placeholder='Nova nota']", c.nota); await tocar("section button:has-text('Guardar')"); await page.waitForTimeout(200);
         ok = (await db()).factos.some((f) => f.texto === c.nota); }
+      if (c.dupMapa) {
+        await page.evaluate((n) => { const d = JSON.parse(localStorage.getItem("mock-db")); d.entidades.push({ id: crypto.randomUUID(), tipo: "pessoa", nome: n, e_eu: false, sem_nome: false, criado_em: new Date().toISOString() }); localStorage.setItem("mock-db", JSON.stringify(d)); }, c.dupMapa);
+        await page.reload(); await page.waitForTimeout(300); await ir("#procurar");
+        await tocar(".aviso-dup button:has-text('Rever')"); await tocar(".folha button.opcao:has-text('mesma')");
+        await page.waitForTimeout(5600);
+        ok = (await db()).entidades.filter((e) => e.nome === c.dupMapa).length === 1; nota = "juntado pelo aviso de duplicados"; }
       if (c.tempo || c.forca) { await abrir(c.nome); await tocar(`.linha-item:has-text("${c.ligacao}") button.editar`);
         if (c.tempo) await tocar(".folha button:has-text('Passado')"); if (c.forca) await tocar(".folha button:has-text('Média')");
         await tocar(".folha button:has-text('Guardar')"); await page.waitForTimeout(250);

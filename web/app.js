@@ -2,6 +2,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } from "./config.js";
 import { encontrarCaminhos, filtrarEntidades } from "./lib/caminhos.js";
 import { mencionadas, normalizar } from "./lib/candidatos.js";
+import { niveis, vizinhos, circulos, dispor, sectorLargo, SECTORES, duplicados, chaveNome, chavePar } from "./lib/mapa.js";
 
 const sb = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
 const app = document.getElementById("app");
@@ -25,20 +26,19 @@ function mostrar(...filhos) { app.replaceChildren(...nos(filhos)); window.scroll
 let avisoT;
 function aviso(msg, erro = false) {
   const a = document.getElementById("aviso");
-  a.textContent = msg; a.className = erro ? "erro" : ""; a.hidden = false;
+  a.replaceChildren(msg); a.className = erro ? "erro" : ""; a.hidden = false;
   clearTimeout(avisoT); avisoT = setTimeout(() => (a.hidden = true), erro ? 6000 : 2500);
 }
 const opcoesSelect = (valores, atual) =>
   valores.map(([v, t]) => h("option", { value: v, selected: v === atual }, t));
 const TIPOS = [["pessoa", "Pessoa"], ["empresa", "Empresa"], ["grupo", "Grupo / organização"], ["local", "Local"]];
 const TEMPOS = [["atual", "Atual"], ["passado", "Passado"], ["futuro", "Futuro"]];
-const FORCAS = [["forte", "Forte"], ["media", "Média"], ["fraca", "Fraca"]];
-const nomeForca = { forte: "forte", media: "média", fraca: "fraca" };
-const etiquetaForca = (f) => h("span", { class: "etiqueta " + f }, nomeForca[f] ?? f);
 
 // ---------- estado ----------
 let rede = { entidades: [], relacoes: [], factos: [] };
 let euId = null;
+let euNome = "Eu"; // primeiro nome da conta (Google); "Eu" se não houver
+let NIVEL = new Map(); // distância de cada entidade a mim
 let pronto = false;
 let proposta = null; // { texto, dados, respostas, daFila }
 const porId = (id) => rede.entidades.find((e) => e.id === id);
@@ -52,6 +52,7 @@ async function carregarRede() {
   for (const x of [e, r, f]) if (x.error) throw x.error;
   rede = { entidades: e.data, relacoes: r.data, factos: f.data };
   euId = rede.entidades.find((x) => x.e_eu)?.id ?? null;
+  NIVEL = niveis(rede.relacoes, euId);
 }
 
 async function chamarFuncao(nome, corpo) {
@@ -191,6 +192,8 @@ async function arrancar() {
   document.getElementById("menu").hidden = true;
   if (!session) return ecraLogin();
   if (!sessaoOAuth(session) && !(await ecra2FA())) return;
+  const md = session.user?.user_metadata ?? {};
+  euNome = (md.given_name || md.full_name || md.name || "").trim().split(/\s+/)[0] || "Eu";
   const { error } = await sb.rpc("garantir_eu");
   if (error) return mostrar(h("p", { class: "erro" }, "Erro a preparar a conta: " + error.message));
   await carregarRede();
@@ -210,15 +213,19 @@ function titulo(t, voltar = false) {
 const nomeTipo = Object.fromEntries(TIPOS);
 const iniciais = (nome) => (nome ?? "?").split(/\s+/).filter((p) => p.length > 2 || /^[A-ZÁÉÍÓÚ]/.test(p)).slice(0, 2).map((p) => p[0]).join("").toUpperCase() || "?";
 const avatar = (e) => h("span", { class: "avatar " + (e?.tipo ?? "pessoa") + (e?.e_eu ? " eu" : ""), "aria-hidden": "true" },
-  e?.e_eu ? "Eu" : e?.tipo === "pessoa" ? iniciais(e?.nome) : ({ empresa: "🏢", grupo: "👥", local: "📍" })[e?.tipo] ?? "•");
-const pontoForca = (f) => h("span", { class: "ponto " + f, title: "ligação " + (nomeForca[f] ?? f) });
+  e?.e_eu ? iniciais(euNome) : e?.tipo === "pessoa" ? iniciais(e?.nome) : ({ empresa: "🏢", grupo: "👥", local: "📍" })[e?.tipo] ?? "•");
+/** Distância a mim: 1.º nível (conheço), 2.º, 3.º… em cores (verde, amarelo, laranja, rosa). */
+const nivelDe = (id) => NIVEL.get(id) ?? Infinity;
+const classeNivel = (id) => "n" + Math.min(Math.max(nivelDe(id), 1), 4);
+const nomeNivel = (id) => { const n = nivelDe(id); return n === 0 ? "tu" : n === 1 ? "conheces" : Number.isFinite(n) ? n + ".º nível" : "sem caminho"; };
+const grau = (id) => { const n = nivelDe(id); return h("span", { class: "grau " + classeNivel(id), title: nomeNivel(id) }, Number.isFinite(n) ? n + ".º" : "–"); };
 function icone(svgInterior, tam = 24) {
   const span = document.createElement("span");
   span.className = "svg"; span.setAttribute("aria-hidden", "true");
   span.innerHTML = `<svg viewBox="0 0 24 24" width="${tam}" height="${tam}">${svgInterior}</svg>`;
   return span;
 }
-const nomeCurto = (e) => e?.e_eu ? "Eu" : e?.nome ?? "?";
+const nomeCurto = (e) => e?.e_eu ? euNome : e?.nome ?? "?";
 
 /** Botões de escolha única (substituem os selects: um toque em vez de três). */
 function segmentos(opcoes, atual, aoMudar) {
@@ -266,6 +273,9 @@ function router() {
   const vistas = { captar: vCaptar, confirmar: vConfirmar, procurar: vProcurar, ficha: vFicha, mais: vMais, feedback: vFeedback, importar: vImportar };
   const semMenu = v === "confirmar";
   document.body.classList.toggle("sem-menu", semMenu);
+  document.body.classList.toggle("escuro", v === "procurar");
+  document.querySelector('meta[name="theme-color"]').content = v === "procurar" ? "#0d1726" : "#f4f5f7";
+  if (v !== "procurar") redesenharProcurar = null;
   document.getElementById("menu").hidden = semMenu;
   (vistas[v] ?? vCaptar)(arg && decodeURIComponent(arg));
 }
@@ -375,7 +385,7 @@ function vConfirmar() {
   }
   for (const r of d.relacoes) r._incluir ??= true;
 
-  const ent = (ref) => ref === "eu" ? { nome: "Eu", e_eu: true, tipo: "pessoa" } : d.entidades.find((e) => e.ref === ref);
+  const ent = (ref) => ref === "eu" ? { nome: euNome, e_eu: true, tipo: "pessoa" } : d.entidades.find((e) => e.ref === ref);
   const refIncluida = (ref) => ref === "eu" || ent(ref)?._incluir;
   const relsVisiveis = () => d.relacoes.filter((r) => r._incluir && refIncluida(r.origem) && refIncluida(r.destino));
   const redesenhar = () => vConfirmarCorpo();
@@ -421,7 +431,6 @@ function vConfirmar() {
     junta(f.caixa,
       h("p", {}, fraseRelacao(ent(r.origem), r.tipo, ent(r.destino))),
       campo("Relação", tipo),
-      h("div", { class: "campo" }, h("span", {}, "Quão próxima"), segmentos(FORCAS, ed.forca, (v) => (ed.forca = v))),
       h("div", { class: "campo" }, h("span", {}, "Quando"), segmentos([["passado", "Passado"], ["atual", "Agora"], ["futuro", "Futuro"]], ed.tempo, (v) => (ed.tempo = v))),
       campo("Onde / como", contexto),
       campo("Porque interessa", nota),
@@ -474,9 +483,8 @@ function vConfirmar() {
 
       h("h3", {}, "Ligações"),
       rels.length ? h("div", { class: "lista" }, rels.map((r) => h("button", { class: "linha-item", onclick: () => editarRelacao(r) },
-        pontoForca(r.forca),
         h("span", { class: "corpo" }, fraseRelacao(ent(r.origem), r.tipo, ent(r.destino)),
-          h("span", { class: "sub" }, ["ligação " + nomeForca[r.forca], metaRelacao(r)].filter(Boolean).join(" · "))),
+          metaRelacao(r) && h("span", { class: "sub" }, metaRelacao(r))),
         h("span", { class: "editar", "aria-hidden": "true" }, "✎"))))
         : h("p", { class: "pequeno" }, "Nenhuma ligação. As notas abaixo ficam guardadas na mesma."),
 
@@ -572,11 +580,11 @@ function melhorCaminho(id) {
 /** Linha de "como chego lá" para mostrar debaixo de um resultado. */
 function resumoCaminho(id) {
   const dir = ligadoDireto(id);
-  if (dir) return h("span", { class: "via direto" }, pontoForca(dir.forca), "Conheces diretamente");
+  if (dir) return h("span", { class: "via direto" }, "Conheces diretamente");
   const c = melhorCaminho(id);
   if (!c) return h("span", { class: "via nenhum" }, "Sem caminho até ti");
   const meio = c.nos.slice(1, -1).map(porId).filter((x) => x?.tipo === "pessoa").map(nomeCurto);
-  return h("span", { class: "via" }, pontoForca(c.arestas[0].forca), "Pede a ", h("b", {}, meio.join(" → ") || nomeCurto(porId(c.nos[1]))));
+  return h("span", { class: "via" }, "Pede a ", h("b", {}, meio.join(" → ") || nomeCurto(porId(c.nos[1]))));
 }
 
 function linhaEntidade(e, { motivo, caminho = false } = {}) {
@@ -592,80 +600,352 @@ function linhaEntidade(e, { motivo, caminho = false } = {}) {
     h("span", { class: "seta", "aria-hidden": "true" }, "›"));
 }
 
-let estadoProcura = { q: "", tipo: "", ia: null };
+// ---------- procurar: mapa da rede com o utilizador no centro ----------
+let estadoProcura = { q: "", sector: "", ia: null, pilha: [] };
 const recentes = {
   ler: () => JSON.parse(localStorage.getItem("pesquisas") ?? "[]"),
   juntar(q) { q = q.trim(); if (q.length < 2) return; localStorage.setItem("pesquisas", JSON.stringify([q, ...this.ler().filter((x) => x !== q)].slice(0, 6))); },
 };
+const dupIgnorados = {
+  ler: () => new Set(JSON.parse(localStorage.getItem("dup-ignorados") ?? "[]")),
+  juntar(k) { localStorage.setItem("dup-ignorados", JSON.stringify([...this.ler(), k])); },
+};
+const rotuloNo = (e) => {
+  if (e.e_eu) return euNome;
+  if (e.tipo !== "pessoa" || e.sem_nome) return e.nome;
+  const p = e.nome.split(/\s+/);
+  return p.length > 1 ? `${p[0]} ${p[p.length - 1][0]}.` : e.nome;
+};
+const iniciaisNo = (e) => e.tipo === "pessoa" ? iniciais(e.nome) : (e.nome.replace(/[^\p{L}\p{N} ]/gu, "").split(/\s+/).filter(Boolean).slice(0, 2).map((p) => p[0]).join("") || "?").toUpperCase();
+const svgEl = (n, a = {}) => { const x = document.createElementNS("http://www.w3.org/2000/svg", n); for (const k in a) x.setAttribute(k, a[k]); return x; };
+
+/** O que está no centro do mapa e à volta. */
+function vistaMapa() {
+  const topo = estadoProcura.pilha.at(-1) ?? { id: euId };
+  if (topo.circulo) {
+    const c = circulos(rede, euId).circulos.find((x) => x.nome === topo.circulo);
+    if (!c) { estadoProcura.pilha.pop(); return vistaMapa(); }
+    return { circulo: c, itens: c.membros.map((v) => ({ v })) };
+  }
+  const centro = porId(topo.id);
+  if (!centro) { estadoProcura.pilha = []; return vistaMapa(); }
+  if (centro.id !== euId) return { centro, itens: vizinhos(rede, centro.id).map((v) => ({ v })) };
+  const { circulos: cs, soltos } = circulos(rede, euId);
+  return { centro, itens: [...cs.map((c) => ({ c })), ...soltos.map((v) => ({ v }))] };
+}
+
 function vProcurar() {
   titulo("Procurar");
   const entrada = h("input", { type: "search", enterkeyhint: "search", "aria-label": "Procurar",
-    placeholder: "Nome, empresa, sector ou pergunta", value: estadoProcura.q, autocomplete: "off" });
-  const res = h("div", { "aria-live": "polite" });
-  let t;
-  let tRecente;
+    placeholder: "Pessoa, empresa, sector ou pergunta", value: estadoProcura.q, autocomplete: "off" });
+  let t, tRecente;
   entrada.addEventListener("input", () => {
-    clearTimeout(t); t = setTimeout(() => { estadoProcura.q = entrada.value; estadoProcura.ia = null; desenhar(); }, 120);
+    clearTimeout(t); t = setTimeout(() => { estadoProcura.q = entrada.value; estadoProcura.sector = ""; estadoProcura.ia = null; desenhar(); }, 120);
     clearTimeout(tRecente); tRecente = setTimeout(() => recentes.juntar(entrada.value), 2500);
   });
-  res.addEventListener("click", (ev) => { if (ev.target.closest("a.linha-item")) recentes.juntar(entrada.value); });
   const form = h("form", { class: "procura", role: "search", onsubmit: (ev) => {
     ev.preventDefault(); entrada.blur();
-    estadoProcura.q = entrada.value; recentes.juntar(entrada.value);
+    estadoProcura.q = entrada.value; estadoProcura.sector = ""; recentes.juntar(entrada.value);
     if (estadoProcura.q.trim() && !procurarLocal(estadoProcura.q).length) perguntarIA(); else desenhar();
-  } }, entrada);
+  } }, icone('<circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M15.5 15.5L21 21" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>', 20), entrada);
+  const chips = h("div", { class: "chips-sector" });
+  const trilho = h("div", { class: "trilho" });
+  const mapa = h("div", { class: "mapa", "aria-label": "Mapa da rede" });
+  const legenda = h("div", { class: "legenda-mapa" },
+    h("span", {}, h("i", { class: "n1" }), "conheces"), h("span", {}, h("i", { class: "n2" }), "2.º nível"),
+    h("span", {}, h("i", { class: "n3" }), "3.º nível"), h("span", {}, h("i", { class: "n4" }), "4.º+"), h("span", {}, "– – passado"));
+  const res = h("div", { class: "folha-lista", "aria-live": "polite" });
+  res.addEventListener("click", (ev) => { if (ev.target.closest("a.linha-item")) recentes.juntar(entrada.value); });
 
   async function perguntarIA() {
     const q = estadoProcura.q.trim();
     if (!q) return;
     res.replaceChildren(h("p", { class: "centro" }, "A perguntar à IA…"));
-    try {
-      const r = await chamarFuncao("pesquisar", { pergunta: q });
-      estadoProcura.ia = { q, ...r };
-    } catch (e) { estadoProcura.ia = { q, erro: e.message, alvos: [] }; }
+    try { estadoProcura.ia = { q, ...(await chamarFuncao("pesquisar", { pergunta: q })) }; }
+    catch (e) { estadoProcura.ia = { q, erro: e.message, alvos: [] }; }
     desenhar();
   }
+  const ir = (passo) => { estadoProcura.pilha.push(passo); estadoProcura.q = ""; estadoProcura.sector = ""; entrada.value = ""; desenhar(); window.scrollTo({ top: 0, behavior: "smooth" }); };
+  const voltarA = (k) => { estadoProcura.pilha = estadoProcura.pilha.slice(0, k); desenhar(); };
 
-  function desenhar() {
+  /** Ids que correspondem à pesquisa ou ao sector (para acender o mapa). */
+  function alvos() {
+    if (estadoProcura.sector) return rede.entidades.filter((e) => sectorLargo(e) === estadoProcura.sector);
     const q = estadoProcura.q.trim();
-    if (!q) {
-      // Sem pesquisa: a rede toda, filtrável por tipo.
-      const todas = rede.entidades.filter((e) => !e.e_eu && (!estadoProcura.tipo || e.tipo === estadoProcura.tipo));
-      const ultimas = recentes.ler();
+    if (!q) return null;
+    const ia = estadoProcura.ia?.q === q ? estadoProcura.ia.alvos.map((a) => porId(a.id)).filter(Boolean) : [];
+    return [...procurarLocal(q), ...ia];
+  }
+
+  function desenharChips() {
+    const conta = new Map();
+    for (const e of rede.entidades) { const s = sectorLargo(e); if (s) conta.set(s, (conta.get(s) ?? 0) + 1); }
+    chips.replaceChildren(...SECTORES.map(([s]) => s).filter((s) => conta.has(s)).sort((a, b) => conta.get(b) - conta.get(a))
+      .map((s) => h("button", { type: "button", class: "chip-sector" + (estadoProcura.sector === s ? " on" : ""), onclick: () => {
+        estadoProcura.sector = estadoProcura.sector === s ? "" : s; estadoProcura.q = ""; entrada.value = ""; estadoProcura.pilha = []; desenhar();
+      } }, s, h("b", {}, conta.get(s)))));
+  }
+
+  function desenharTrilho() {
+    const p = estadoProcura.pilha;
+    if (!p.length) { trilho.replaceChildren(h("span", {}, "Toca para explorar · mantém e arrasta para juntar ou ligar")); return; }
+    const nome = (x) => x.circulo ?? nomeCurto(porId(x.id));
+    trilho.replaceChildren(...nos([
+      h("button", { type: "button", onclick: () => voltarA(0) }, "← " + euNome),
+      p.map((x, k) => [h("span", {}, "›"), k === p.length - 1 ? h("b", {}, nome(x)) : h("button", { type: "button", onclick: () => voltarA(k + 1) }, nome(x))]),
+    ]));
+  }
+
+  function desenharMapa(acesos) {
+    const W = mapa.clientWidth || Math.min(innerWidth, 640), H = Math.round(W * 1.1);
+    mapa.style.height = H + "px";
+    const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, "aria-hidden": "true" });
+    const cx = W / 2, cy = H / 2, R = W / 2 - 34;
+    for (const f of [0.52, 0.78, 0.95]) svg.append(svgEl("circle", { class: "anel", cx, cy, r: R * f }));
+    const { centro, circulo, itens } = vistaMapa();
+    const filtrar = !!acesos;
+    const corresponde = (id) => acesos?.has(id);
+    // Quem está no caminho até cada alvo (para acender também a pessoa a quem pedir).
+    const noCaminho = new Set();
+    if (acesos) for (const id of [...acesos].slice(0, 30)) for (const n of melhorCaminho(id)?.nos ?? []) noCaminho.add(n);
+    const perto = (id) => corresponde(id) || noCaminho.has(id) || vizinhos(rede, id).some((w) => corresponde(w.e.id));
+    const chave = (i) => i.c ? "c:" + i.c.nome : i.v.e.id;
+    const pos = dispor(itens.map((i) => ({
+      chave: chave(i), tipo: i.c ? "circulo" : i.v.e.tipo === "pessoa" ? "pessoa" : "outro",
+      tamanho: i.c ? 40 + Math.sqrt(i.c.membros.length) * 4 : 30,
+      rotulo: Math.min((i.c ? i.c.nome : rotuloNo(i.v.e)).length, 16) * 6.2,
+    })), W, H);
+    const nosEl = [];
+    itens.forEach((i, k) => {
+      const p = pos.get(chave(i)); const x = cx + p.x, y = cy + p.y;
+      const ok = !filtrar || (i.c ? i.c.membros.some((m) => perto(m.e.id)) : perto(i.v.e.id));
+      const ang = Math.atan2(p.y, p.x), r = Math.hypot(p.x, p.y);
+      const mx = (cx + x) / 2 + Math.cos(ang + Math.PI / 2) * r * 0.08, my = (cy + y) / 2 + Math.sin(ang + Math.PI / 2) * r * 0.08;
+      const nivelAresta = i.c ? 1 : Math.max(nivelDe(i.v.e.id), centro ? nivelDe(centro.id) : 1, 1);
+      svg.append(svgEl("path", { class: "aresta n" + Math.min(nivelAresta, 4) + (ok ? "" : " apagada"), d: `M${cx},${cy} Q${mx},${my} ${x},${y}`,
+        "stroke-dasharray": !i.c && i.v.tempo === "passado" ? "4 4" : "" }));
+      let no;
+      if (i.c) {
+        const tam = Math.round(40 + Math.sqrt(i.c.membros.length) * 4);
+        no = h("button", { type: "button", class: "no circulo" + (ok ? (filtrar ? " aceso" : "") : " apagado"), "aria-label": `${i.c.nome}, ${i.c.membros.length}`,
+          onclick: () => ir({ circulo: i.c.nome }) },
+          h("span", { class: "disco", style: `width:${tam}px;height:${tam}px` }, i.c.membros.length), h("span", { class: "nome" }, i.c.nome));
+      } else {
+        const e = i.v.e;
+        no = h("button", { type: "button", class: `no ${e.tipo} ${e.e_eu ? "eu" : classeNivel(e.id)}${i.v.tempo === "passado" ? " passado" : ""}${ok ? "" : " apagado"}${filtrar && corresponde(e.id) ? " aceso" : ""}`,
+          "aria-label": e.e_eu ? euNome : e.nome, "data-id": e.id, onclick: () => (e.e_eu ? voltarA(0) : ir({ id: e.id })) },
+          h("span", { class: "disco" }, e.e_eu ? euNome : iniciaisNo(e)), !e.e_eu && h("span", { class: "nome" }, rotuloNo(e)));
+      }
+      no.style.left = x + "px"; no.style.top = y + "px"; no.style.animationDelay = k * 12 + "ms";
+      nosEl.push(no);
+    });
+    const c = circulo
+      ? h("div", { class: "centro circulo" }, h("span", { class: "disco" }, circulo.membros.length), h("span", { class: "nome" }, circulo.nome))
+      : h("button", { type: "button", class: "centro " + centro.tipo + (centro.e_eu ? " eu" : ""), "data-id": centro.id, "aria-label": "Abrir ficha de " + nomeCurto(centro),
+          onclick: () => { location.hash = "ficha/" + centro.id; } },
+          h("span", { class: "disco" }, centro.e_eu ? euNome : iniciaisNo(centro)), !centro.e_eu && h("span", { class: "nome" }, centro.nome));
+    c.style.left = cx + "px"; c.style.top = cy + "px";
+    mapa.replaceChildren(svg, ...nosEl, c);
+  }
+
+  function linhaLigacao(v) {
+    const e = v.e;
+    return h("a", { class: "linha-item", href: "#ficha/" + e.id }, avatar(e),
+      h("span", { class: "corpo" }, h("b", {}, nomeCurto(e)), h("span", { class: "sub" }, v.rels.join(" · ") + (v.tempo === "passado" ? " · antes" : ""))),
+      !e.e_eu && grau(e.id));
+  }
+  function linhaCirculo(c) {
+    return h("button", { type: "button", class: "linha-item", onclick: () => ir({ circulo: c.nome }) },
+      h("span", { class: "avatar circulo" }, c.membros.length),
+      h("span", { class: "corpo" }, h("b", {}, c.nome), h("span", { class: "sub" }, c.membros.slice(0, 3).map((m) => primeiroNome(m.e)).join(", ") + (c.membros.length > 3 ? ` e mais ${c.membros.length - 3}` : ""))),
+      h("span", { class: "seta", "aria-hidden": "true" }, "›"));
+  }
+
+  function desenharLista() {
+    const q = estadoProcura.q.trim();
+    if (estadoProcura.sector) {
+      const l = rede.entidades.filter((e) => sectorLargo(e) === estadoProcura.sector)
+        .sort((a, b) => nivelDe(a.id) - nivelDe(b.id) || a.nome.localeCompare(b.nome, "pt"));
+      res.replaceChildren(...nos([h("div", { class: "cab-lista" }, h("h2", {}, "Quem te leva lá"), h("span", {}, `${l.length} em ${estadoProcura.sector}`)),
+        h("div", { class: "lista" }, l.map((e) => linhaEntidade(e, { caminho: true })))]));
+      return;
+    }
+    if (q) {
+      const ia = estadoProcura.ia?.q === q ? estadoProcura.ia : null;
+      const locais = procurarLocal(q);
+      const idsLocais = new Set(locais.map((e) => e.id));
+      const daIA = ia ? ia.alvos.filter((a) => porId(a.id) && !idsLocais.has(a.id)) : [];
       res.replaceChildren(...nos([
-        ultimas.length > 0 && [h("h3", {}, "Pesquisas recentes"), h("div", { class: "chips" }, ultimas.map((q) =>
-          h("button", { class: "chip recente", onclick: () => { entrada.value = estadoProcura.q = q; desenhar(); } }, "↺ " + q)))],
-        h("h3", {}, "A tua rede"),
-        h("div", { class: "filtros" }, [["", `Tudo (${rede.entidades.length - 1})`], ["pessoa", "Pessoas"], ["empresa", "Empresas"], ["grupo", "Grupos"], ["local", "Locais"]].map(([v, txt]) =>
-          h("button", { class: "chip" + (estadoProcura.tipo === v ? " on" : ""), onclick: () => { estadoProcura.tipo = v; desenhar(); } }, txt))),
-        todas.length
-          ? h("div", { class: "lista" }, todas.map((e) => linhaEntidade(e)))
-          : h("div", { class: "vazio" }, h("p", {}, "A rede ainda está vazia."), h("a", { class: "botao principal", href: "#captar" }, "Registar a primeira pessoa")),
+        locais.length > 0 && [h("div", { class: "cab-lista" }, h("h2", {}, "Quem te leva lá"), h("span", {}, `${locais.length} resultado${locais.length === 1 ? "" : "s"}`)),
+          h("div", { class: "lista" }, locais.slice(0, 30).map((e) => linhaEntidade(e, { caminho: true })))],
+        locais.length === 0 && !ia && h("p", { class: "centro" }, "Nada com estas palavras."),
+        ia && [
+          h("h3", {}, "Sugestões da IA"),
+          ia.erro ? h("p", { class: "erro" }, ia.erro) : h("p", { class: "pequeno" }, ia.interpretacao),
+          daIA.length ? h("div", { class: "lista" }, daIA.map((a) => linhaEntidade(porId(a.id), { motivo: a.motivo, caminho: true })))
+            : !ia.erro && h("p", { class: "pequeno" }, "A IA não encontrou mais nada."),
+        ],
+        !ia && (locais.length
+          ? h("button", { class: "texto ia", onclick: perguntarIA }, "Não é isto? Perguntar à IA")
+          : h("button", { class: "principal largo ia", onclick: perguntarIA }, "Perguntar à IA")),
       ]));
       return;
     }
-    const ia = estadoProcura.ia?.q === q ? estadoProcura.ia : null;
-    const locais = procurarLocal(q);
-    const idsLocais = new Set(locais.map((e) => e.id));
-    const daIA = ia ? ia.alvos.filter((a) => porId(a.id) && !idsLocais.has(a.id)) : [];
+    const { centro, circulo, itens } = vistaMapa();
+    const raiz = !estadoProcura.pilha.length;
+    const ultimas = recentes.ler();
+    const dups = raiz ? duplicados(rede.entidades, dupIgnorados.ler()) : [];
+    const total = itens.reduce((n, i) => n + (i.c ? i.c.membros.length : 1), 0);
+    const ordenados = [...itens].sort((a, b) => (b.c ? 1 : 0) - (a.c ? 1 : 0) || (a.c ? b.c.membros.length - a.c.membros.length
+      : nivelDe(a.v.e.id) - nivelDe(b.v.e.id) || a.v.e.nome.localeCompare(b.v.e.nome, "pt")));
     res.replaceChildren(...nos([
-      locais.length > 0 && h("div", { class: "lista" }, locais.slice(0, 30).map((e) => linhaEntidade(e, { caminho: true }))),
-      locais.length === 0 && !ia && h("p", { class: "centro" }, "Nada com estas palavras."),
-      ia && [
-        h("h3", {}, "Sugestões da IA"),
-        ia.erro ? h("p", { class: "erro" }, ia.erro) : h("p", { class: "pequeno" }, ia.interpretacao),
-        daIA.length ? h("div", { class: "lista" }, daIA.map((a) => linhaEntidade(porId(a.id), { motivo: a.motivo, caminho: true })))
-          : !ia.erro && h("p", { class: "pequeno" }, "A IA não encontrou mais nada."),
-      ],
-      !ia && (locais.length
-        ? h("button", { class: "texto ia", onclick: perguntarIA }, "Não é isto? Perguntar à IA")
-        : h("button", { class: "principal largo ia", onclick: perguntarIA }, "Perguntar à IA")),
-      locais.length > 0 && h("p", { class: "legenda" }, "Proximidade: ", pontoForca("forte"), " forte ", pontoForca("media"), " média ", pontoForca("fraca"), " fraca"),
+      raiz && ultimas.length > 0 && [h("h3", {}, "Pesquisas recentes"), h("div", { class: "chips" }, ultimas.map((x) =>
+        h("button", { class: "chip recente", onclick: () => { entrada.value = estadoProcura.q = x; desenhar(); } }, "↺ " + x)))],
+      dups.length > 0 && h("div", { class: "aviso-dup" },
+        h("div", { class: "corpo" }, h("b", {}, dups.length === 1 ? "1 possível duplicado" : `${dups.length} possíveis duplicados`),
+          h("span", {}, dups.slice(0, 4).map(([a, b]) => a.nome === b.nome ? a.nome + " (2×)" : a.nome + " / " + b.nome).join(" · "))),
+        h("button", { type: "button", onclick: () => folhaJuntarOuLigar(dups[0][0], dups[0][1], dups.slice(1)) }, "Rever")),
+      h("div", { class: "cab-lista" },
+        h("h2", {}, circulo ? circulo.nome : centro.e_eu ? "As tuas ligações" : "Ligações de " + primeiroNome(centro)),
+        centro && !centro.e_eu ? h("a", { class: "botao sec peq", href: "#ficha/" + centro.id }, "Abrir ficha") : h("span", {}, total)),
+      itens.length ? h("div", { class: "lista" }, ordenados.map((i) => i.c ? linhaCirculo(i.c) : linhaLigacao(i.v)))
+        : h("div", { class: "vazio" }, h("p", {}, "A rede ainda está vazia."), h("a", { class: "botao principal", href: "#captar" }, "Registar a primeira pessoa")),
     ]));
   }
-  mostrar(form, res);
+
+  function desenhar() {
+    const a = alvos();
+    desenharChips(); desenharTrilho();
+    desenharMapa(a ? new Set(a.map((e) => e.id)) : null);
+    desenharLista();
+  }
+  mapaArrastavel(mapa);
+  mostrar(h("div", { class: "procura-escura" }, form, chips, trilho, mapa, legenda), res);
   desenhar();
-  if (!estadoProcura.q) setTimeout(() => entrada.focus({ preventScroll: true }), 50);
+  redesenharProcurar = desenhar;
+}
+let redesenharProcurar = null;
+
+// ---------- juntar duplicados / criar ligação (arrastar um nó para cima de outro) ----------
+let pararArrastar = null;
+function mapaArrastavel(mapa) {
+  pararArrastar?.abort(); pararArrastar = new AbortController();
+  const { signal } = pararArrastar;
+  const addEventListener = (tipo, fn, opts = {}) => window.addEventListener(tipo, fn, { ...opts, signal });
+  let arr = null;
+  mapa.addEventListener("contextmenu", (ev) => ev.preventDefault());
+  mapa.addEventListener("pointerdown", (ev) => {
+    const no = ev.target.closest(".no[data-id]"); if (!no || no.classList.contains("eu")) return;
+    const inicio = { x: ev.clientX, y: ev.clientY };
+    const tempo = setTimeout(() => {
+      arr = { no, x0: parseFloat(no.style.left), y0: parseFloat(no.style.top), inicio, alvo: null };
+      no.classList.add("a-arrastar"); mapa.classList.add("modo-arrastar"); navigator.vibrate?.(25);
+    }, 380);
+    const fim = () => { clearTimeout(tempo); window.removeEventListener("pointermove", mexeu); window.removeEventListener("pointerup", fim); window.removeEventListener("pointercancel", fim); };
+    const mexeu = (e) => { if (!arr && Math.hypot(e.clientX - inicio.x, e.clientY - inicio.y) > 8) fim(); };
+    window.addEventListener("pointermove", mexeu); window.addEventListener("pointerup", fim); window.addEventListener("pointercancel", fim);
+  });
+  mapa.addEventListener("touchmove", (ev) => { if (arr) ev.preventDefault(); }, { passive: false });
+  addEventListener("pointermove", (ev) => {
+    if (!arr || !mapa.isConnected) return;
+    arr.no.style.left = arr.x0 + ev.clientX - arr.inicio.x + "px"; arr.no.style.top = arr.y0 + ev.clientY - arr.inicio.y + "px";
+    arr.no.style.pointerEvents = "none";
+    const sob = document.elementFromPoint(ev.clientX, ev.clientY)?.closest("[data-id]");
+    mapa.querySelectorAll(".alvo").forEach((x) => x.classList.remove("alvo"));
+    arr.alvo = sob && mapa.contains(sob) && sob.dataset.id !== arr.no.dataset.id ? sob : null;
+    arr.alvo?.classList.add("alvo");
+  });
+  const largar = () => {
+    if (!arr) return;
+    const { no, alvo, x0, y0 } = arr; arr = null;
+    mapa.classList.remove("modo-arrastar"); no.classList.remove("a-arrastar"); no.style.pointerEvents = "";
+    mapa.querySelectorAll(".alvo").forEach((x) => x.classList.remove("alvo"));
+    no.dataset.arrastou = "1"; setTimeout(() => delete no.dataset.arrastou, 60);
+    no.style.left = x0 + "px"; no.style.top = y0 + "px";
+    if (alvo) folhaJuntarOuLigar(porId(no.dataset.id), porId(alvo.dataset.id));
+  };
+  addEventListener("pointerup", largar); addEventListener("pointercancel", largar);
+  mapa.addEventListener("click", (ev) => { if (ev.target.closest("[data-arrastou]")) { ev.stopPropagation(); ev.preventDefault(); } }, true);
+}
+
+const TIPOS_LIGACAO = {
+  pessoas: ["conhece", "amigo de", "família de", "trabalha com", "sócio de"],
+  pessoaOrg: ["trabalha em", "dono de", "trabalhou em", "cliente de", "membro de"],
+  orgs: ["parceira de", "cliente de", "fornecedora de", "pertence a"],
+};
+function contextoCurto(e) {
+  if (e.e_eu) return "";
+  return vizinhos(rede, e.id).filter((v) => !v.e.e_eu).slice(0, 2).map((v) => v.rels[0] + " " + nomeCurto(v.e)).join(" · ") || e.descricao || nomeTipo[e.tipo];
+}
+function folhaJuntarOuLigar(a, b, seguintes = []) {
+  if (!a || !b) return;
+  const f = folha("O que são um para o outro?");
+  const mini = (e) => h("div", { class: "mini-ficha" }, avatar(e), h("b", {}, nomeCurto(e)), h("span", {}, contextoCurto(e)));
+  const pessoas = [a, b].filter((x) => x.tipo === "pessoa").length;
+  const tipos = TIPOS_LIGACAO[pessoas === 2 ? "pessoas" : pessoas === 1 ? "pessoaOrg" : "orgs"];
+  const [o, d] = a.tipo === "pessoa" || b.tipo !== "pessoa" ? [a, b] : [b, a]; // "pessoa trabalha em empresa"
+  const ed = { tipo: tipos[0] };
+  const outro = h("input", { placeholder: "Outro tipo (ex.: padrinho de)", autocomplete: "off" });
+  const formLigar = h("div", { class: "form-ligar", hidden: true },
+    h("div", { class: "campo" }, h("span", {}, `${nomeCurto(o)} … ${nomeCurto(d)}`), segmentos(tipos.map((x) => [x, x]), ed.tipo, (v) => (ed.tipo = v))),
+    outro,
+    h("button", { class: "principal largo", onclick: async () => {
+      const tipo = outro.value.trim() || ed.tipo;
+      const { error } = await sb.from("relacoes").insert({ origem_id: o.id, destino_id: d.id, tipo, tempo: "atual", forca: "media" });
+      if (error) return aviso("Erro: " + error.message, true);
+      f.fechar(); await carregarRede(); redesenharProcurar?.(); aviso(`Ligação criada: ${nomeCurto(o)} ${tipo} ${nomeCurto(d)}`);
+    } }, "Guardar ligação"));
+  const mesma = a.tipo === b.tipo && !a.e_eu && !b.e_eu;
+  const opcao = (ic, titulo, sub, onclick) => h("button", { type: "button", class: "opcao", onclick }, h("span", { class: "ico" }, ic),
+    h("span", { class: "corpo" }, h("b", {}, titulo), h("span", { class: "sub" }, sub)));
+  junta(f.caixa,
+    h("div", { class: "par" }, mini(a), h("span", { class: "elo" }, "⟷"), mini(b)),
+    mesma && opcao("⧉", { pessoa: "São a mesma pessoa", empresa: "São a mesma empresa", grupo: "São o mesmo grupo", local: "São o mesmo local" }[a.tipo],
+      "Junta as duas numa só, com todas as ligações e notas.", () => { f.fechar(); juntarComDesfazer(a, b, seguintes); }),
+    opcao("↔", "Criar ligação entre eles", "Escolhe o tipo de ligação.", (ev) => { formLigar.hidden = false; ev.currentTarget.hidden = true; }),
+    formLigar,
+    seguintes.length > 0 || duplicados([a, b]).length > 0
+      ? h("button", { class: "texto largo", onclick: () => { dupIgnorados.juntar(chavePar(a, b)); f.fechar(); redesenharProcurar?.();
+          if (seguintes.length) folhaJuntarOuLigar(seguintes[0][0], seguintes[0][1], seguintes.slice(1)); } }, seguintes.length ? "Não são · ver o próximo" : "Não são a mesma")
+      : null);
+}
+
+/** Junta logo no ecrã; só grava passados uns segundos, para dar para desfazer. */
+function juntarComDesfazer(a, b, seguintes = []) {
+  const grauDe = (x) => rede.relacoes.filter((r) => r.origem_id === x.id || r.destino_id === x.id).length;
+  const [fica, sai] = grauDe(a) >= grauDe(b) ? [a, b] : [b, a];
+  // "Tecelagem Sol" e "Tecelagem Sol Lda": fica o nome mais curto.
+  const nome = chaveNome(fica.nome) === chaveNome(sai.nome) && sai.nome.length < fica.nome.length ? sai.nome : fica.nome;
+  const antes = structuredClone(rede);
+  for (const r of rede.relacoes) { if (r.origem_id === sai.id) r.origem_id = fica.id; if (r.destino_id === sai.id) r.destino_id = fica.id; }
+  rede.relacoes = rede.relacoes.filter((r) => r.origem_id !== r.destino_id);
+  for (const x of rede.factos) if (x.entidade_id === sai.id) x.entidade_id = fica.id;
+  rede.entidades = rede.entidades.filter((e) => e.id !== sai.id);
+  fica.nome = nome;
+  NIVEL = niveis(rede.relacoes, euId);
+  redesenharProcurar?.();
+  let gravado = false;
+  const gravar = async () => {
+    if (gravado) return; gravado = true;
+    removeEventListener("pagehide", gravar);
+    const { error } = await sb.rpc("fundir_entidades", { manter: fica.id, remover: sai.id });
+    if (!error && nome !== antes.entidades.find((e) => e.id === fica.id)?.nome) await sb.from("entidades").update({ nome }).eq("id", fica.id);
+    if (error) aviso("Erro a juntar: " + error.message, true);
+    await carregarRede(); if (location.hash.startsWith("#procurar") || !location.hash) redesenharProcurar?.();
+  };
+  addEventListener("pagehide", gravar);
+  const t = setTimeout(gravar, 5000);
+  avisoComAcao("Juntado em " + nome, "Desfazer", () => {
+    if (gravado) return; gravado = true; clearTimeout(t); removeEventListener("pagehide", gravar);
+    rede = antes; NIVEL = niveis(rede.relacoes, euId); redesenharProcurar?.();
+  });
+  if (seguintes.length) setTimeout(() => folhaJuntarOuLigar(seguintes[0][0], seguintes[0][1], seguintes.slice(1)), 700);
+}
+function avisoComAcao(msg, rotulo, acao) {
+  const a = document.getElementById("aviso");
+  a.replaceChildren(h("span", {}, msg), h("button", { type: "button", onclick: () => { a.hidden = true; acao(); } }, rotulo));
+  a.className = "com-acao"; a.hidden = false;
+  clearTimeout(avisoT); avisoT = setTimeout(() => (a.hidden = true), 5000);
 }
 
 // ---------- ficha ----------
@@ -682,9 +962,8 @@ function vFicha(id) {
 
   const linhaRel = (r) => {
     const o = porId(r.origem_id), d = porId(r.destino_id);
-    const n = (x) => ({ id: x.id === id ? null : x.id, nome: x.id === id ? (e.e_eu ? "Eu" : primeiroNome(e)) : nomeCurto(x) });
+    const n = (x) => ({ id: x.id === id ? null : x.id, nome: x.id === id ? (e.e_eu ? euNome : primeiroNome(e)) : nomeCurto(x) });
     return h("div", { class: "linha-item rel" + (r.tempo === "passado" ? " passado" : "") },
-      pontoForca(r.forca),
       h("span", { class: "corpo" }, fraseRelacao(n(o), r.tipo, n(d), { ligar: true }),
         metaRelacao(r) && h("span", { class: "sub" }, metaRelacao(r))),
       h("button", { class: "icone editar", "aria-label": "Editar ligação", onclick: () => editarRelacaoGravada(r, () => vFicha(id)) }, "✎"));
@@ -704,7 +983,7 @@ function vFicha(id) {
 
   mostrar(
     h("div", { class: "cabeca" }, avatar(e),
-      h("div", {}, h("h2", {}, e.e_eu ? "Eu" : e.nome, e.sem_nome && h("span", { class: "etiqueta" }, "sem nome")),
+      h("div", {}, h("h2", {}, e.e_eu ? euNome : e.nome, e.sem_nome && h("span", { class: "etiqueta" }, "sem nome"), !e.e_eu && grau(e.id)),
         [e.descricao, e.sector].filter(Boolean).length > 0 && h("p", { class: "sub" }, [e.descricao, e.sector].filter(Boolean).join(" · ")))),
     h("div", { class: "acoes-ficha" },
       h("button", { class: "sec", onclick: () => {
@@ -752,8 +1031,8 @@ function cartaoCaminho(c) {
     h("p", { class: "cadeia" }, c.nos.map((no, i) => {
       const x = porId(no), rel = c.arestas[i - 1];
       return [
-        i > 0 && h("span", { class: "elo" }, pontoForca(rel.forca), rel.tipo, rel.tempo !== "atual" ? ` (${rel.tempo})` : "", " ›"),
-        h("span", { class: "no" }, no === euId ? "Eu" : i === c.nos.length - 1 ? x?.nome : h("a", { href: "#ficha/" + no }, x?.nome)),
+        i > 0 && h("span", { class: "elo" }, rel.tipo, rel.tempo !== "atual" ? ` (${rel.tempo})` : "", " ›"),
+        h("span", { class: "no" }, no === euId ? euNome : i === c.nos.length - 1 ? x?.nome : h("a", { href: "#ficha/" + no }, x?.nome)),
       ];
     })));
 }
@@ -769,7 +1048,6 @@ function editarRelacaoGravada(r, depois) {
   junta(f.caixa,
     h("p", {}, fraseRelacao({ nome: nomeCurto(o) }, r.tipo, { nome: nomeCurto(d) })),
     campo("Relação", tipo),
-    h("div", { class: "campo" }, h("span", {}, "Quão próxima"), segmentos(FORCAS, ed.forca, (v) => (ed.forca = v))),
     h("div", { class: "campo" }, h("span", {}, "Quando"), segmentos([["passado", "Passado"], ["atual", "Agora"], ["futuro", "Futuro"]], ed.tempo, (v) => (ed.tempo = v))),
     campo("Data", data), campo("Onde / como", contexto), campo("Porque interessa", nota),
     h("div", { class: "folha-acoes" },
@@ -790,7 +1068,7 @@ function editarRelacaoGravada(r, depois) {
 function editarEntidadeGravada(e) {
   const f = folha(e.e_eu ? "O meu perfil" : "Editar");
   let tipo = e.tipo;
-  const nome = h("input", { value: e.e_eu ? "Eu" : e.nome, disabled: e.e_eu });
+  const nome = h("input", { value: e.e_eu ? euNome : e.nome, disabled: e.e_eu });
   const desc = h("input", { value: e.descricao ?? "" });
   const sector = h("input", { value: e.sector ?? "" });
   const caixaSector = campo("Sector", sector); caixaSector.hidden = tipo !== "empresa";
