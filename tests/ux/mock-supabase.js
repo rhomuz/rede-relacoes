@@ -129,7 +129,7 @@ function pesquisar({ pergunta }) {
   return { interpretacao: fx?.interpretacao ?? "Procurei: " + palavras.join(", "), alvos: alvos.slice(0, 15) };
 }
 
-const sessao = { access_token: "x." + btoa(JSON.stringify({ amr: [{ method: "oauth" }] })).replace(/=+$/, "") + ".y", user: { id: "u1" } };
+const sessao = { access_token: "x." + btoa(JSON.stringify({ amr: [{ method: "oauth" }] })).replace(/=+$/, "") + ".y", user: { id: "u1", user_metadata: { full_name: "Alex Teste" } } };
 
 export function createClient() {
   return {
