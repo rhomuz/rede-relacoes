@@ -584,13 +584,13 @@ function viaDe(id) {
   const org = porId(IX.caminho(id).nos[1]);
   return h("span", { class: "via" }, "Pela ", h("b", {}, nomeCurto(org)));
 }
-/** Caminho completo em etiquetas: Tiago › trabalhou com › Ana › conhece › Rui. */
+/** Caminho completo em etiquetas: Eu › trabalhou com › Ana › conhece › Rui. */
 function linhaCaminho(id) {
   const c = IX.caminho(id);
   if (!c || c.nos.length < 3) return null;
   return h("span", { class: "caminho" }, c.nos.map((x, i) => [
     i > 0 && h("em", {}, c.arestas[i - 1].tipo, " ›"),
-    h("span", { class: x === euId ? "eu" : "" }, x === euId ? euNome : primeiroNome(porId(x)) + (porId(x).tipo === "pessoa" ? "" : "")),
+    h("span", { class: x === euId ? "eu" : "" }, x === euId ? euNome : primeiroNome(porId(x))),
   ]));
 }
 
