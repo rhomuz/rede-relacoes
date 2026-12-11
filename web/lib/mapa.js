@@ -1,6 +1,5 @@
 // Lógica do mapa da rede (sem DOM), para poder ser testada em Node.
-// Níveis = distância ao utilizador; círculos = grupos automáticos à volta dele;
-// disposição = anéis + afastamento de sobreposições; sectores largos; duplicados.
+// Níveis = distância ao utilizador; círculos = grupos automáticos à volta dele; sectores largos; duplicados.
 
 export const normalizar = (s) => (s ?? "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
 
@@ -30,8 +29,7 @@ export function niveis(relacoes, euId) {
 }
 
 /** Vizinhos de uma entidade, um por entidade, com todos os tipos de ligação entre os dois. */
-export function vizinhos(rede, id, adj = adjacencia(rede.relacoes)) {
-  const porId = new Map(rede.entidades.map((e) => [e.id, e]));
+export function vizinhos(rede, id, adj = adjacencia(rede.relacoes), porId = new Map(rede.entidades.map((e) => [e.id, e]))) {
   const m = new Map();
   for (const { id: o, rel } of adj.get(id) ?? []) {
     if (o === id || !porId.has(o)) continue;
@@ -53,13 +51,14 @@ const EX_COLEGA = /trabalhou com/i;
  * (ex.: colegas, membros do mesmo clube); ex-colegas; quem partilha uma empresa com outro contacto;
  * empresas e grupos soltos. Círculos com menos de 2 membros desfazem-se.
  */
-export function circulos(rede, euId) {
-  const adj = adjacencia(rede.relacoes);
-  const meus = vizinhos(rede, euId, adj);
+export function circulos(rede, euId, adj = adjacencia(rede.relacoes)) {
+  const porId = new Map(rede.entidades.map((e) => [e.id, e]));
+  const meus = vizinhos(rede, euId, adj, porId);
   const meusIds = new Set(meus.map((v) => v.e.id));
   const grupos = new Map();
   const junta = (nome, v) => { if (!grupos.has(nome)) grupos.set(nome, { nome, membros: [] }); grupos.get(nome).membros.push(v); };
-  const casas = (v) => vizinhos(rede, v.e.id, adj).filter((w) => w.e.tipo !== "pessoa" && w.e.id !== euId);
+  const casasCache = new Map();
+  const casas = (v) => casasCache.get(v.e.id) ?? casasCache.set(v.e.id, vizinhos(rede, v.e.id, adj, porId).filter((w) => w.e.tipo !== "pessoa" && w.e.id !== euId)).get(v.e.id);
   // Organizações a que eu estou ligado e quantos contactos meus lá estão.
   const contaOrg = new Map();
   for (const v of meus) if (v.e.tipo === "pessoa") for (const w of casas(v)) if (meusIds.has(w.e.id)) contaOrg.set(w.e.id, (contaOrg.get(w.e.id) ?? 0) + 1);
@@ -91,121 +90,6 @@ export function circulos(rede, euId) {
   for (const g of grupos.values()) { if (g.membros.length < 2) ficam.push(...g.membros); else lista.push(g); }
   lista.sort((a, b) => b.membros.length - a.membros.length);
   return { circulos: lista, soltos: ficam };
-}
-
-/**
- * Posições no mapa (centro = 0,0). Círculos no anel de dentro, pessoas a meio, empresas fora;
- * depois afasta o que se sobrepõe (contando com o nome por baixo de cada ponto).
- * @param {{chave:string, tipo:'circulo'|'pessoa'|'outro', tamanho:number, rotulo:number}[]} itens
- */
-export function dispor(itens, W, H) {
-  const R = W / 2 - 34;
-  const anel = { circulo: R * 0.52, pessoa: R * 0.78, outro: R * 0.95 };
-  const circs = itens.filter((i) => i.tipo === "circulo");
-  const angC = new Map(circs.map((c, k) => [c.chave, -Math.PI / 2 + (k + 0.5) * (2 * Math.PI / circs.length) + 0.3]));
-  const pos = [];
-  for (const c of circs) pos.push({ ...c, ang: angC.get(c.chave), r: anel.circulo });
-  for (const t of ["pessoa", "outro"]) {
-    const l = itens.filter((i) => i.tipo === t);
-    l.forEach((i, k) => pos.push({ ...i, ang: -Math.PI / 2 + (k + 0.5) * (2 * Math.PI / l.length) + (t === "outro" ? 0.2 : 0.05), r: anel[t] }));
-  }
-  pos.forEach((q, i) => {
-    q.ang += i * 0.013; // evita pontos exatamente iguais
-    q.x = Math.cos(q.ang) * q.r; q.y = Math.sin(q.ang) * q.r; q.r0 = q.r;
-    q.raio = Math.max(q.tamanho / 2 + 16, q.rotulo / 2 + 4);
-  });
-  const raioCentro = 52;
-  for (let it = 0; it < 300; it++) {
-    for (let i = 0; i < pos.length; i++) for (let j = i + 1; j < pos.length; j++) {
-      const a = pos[i], b = pos[j];
-      const dx = b.x - a.x, dy = (b.y - a.y) * 1.25; const d = Math.hypot(dx, dy) || 0.01;
-      const min = a.raio + b.raio;
-      if (d < min) { const m = (min - d) / 2 / d; a.x -= dx * m; a.y -= dy * m / 1.25; b.x += dx * m; b.y += dy * m / 1.25; }
-    }
-    for (const q of pos) {
-      const d = Math.hypot(q.x, q.y) || 0.01; const alvo = Math.max(q.r0, raioCentro + q.raio);
-      const nd = d + (alvo - d) * 0.06; q.x *= nd / d; q.y *= nd / d;
-      q.x = Math.max(-W / 2 + q.raio + 2, Math.min(W / 2 - q.raio - 2, q.x));
-      q.y = Math.max(-H / 2 + q.raio, Math.min(H / 2 - q.raio - 8, q.y));
-    }
-  }
-  return new Map(pos.map((q) => [q.chave, { x: q.x, y: q.y }]));
-}
-
-/**
- * Como dispor(), mas itens com o mesmo `grupo` ficam juntos (mancha leve da empresa por trás).
- * Devolve { pos: Map(chave → {x,y}), manchas: [{grupo, x, y, r}] }.
- * @param {{chave:string, tipo:string, tamanho:number, rotulo:number, grupo?:string}[]} itens
- */
-export function disporGrupos(itens, W, H) {
-  const R = Math.min(W, H) / 2 - 30;
-  const grupos = new Map();
-  const blocos = []; // por ordem à volta do centro: um grupo inteiro ou um item solto
-  for (const it of itens) {
-    if (!it.grupo) { blocos.push({ itens: [it], peso: 1 }); continue; }
-    if (!grupos.has(it.grupo)) { const b = { grupo: it.grupo, itens: [], peso: 0 }; grupos.set(it.grupo, b); blocos.push(b); }
-    grupos.get(it.grupo).itens.push(it);
-  }
-  for (const b of blocos) if (b.grupo) b.peso = 1.2 + Math.sqrt(b.itens.length) * 1.1;
-  // Grupos e soltos alternados, para os grupos não ficarem todos do mesmo lado.
-  const gs = blocos.filter((b) => b.grupo).sort((a, b) => b.peso - a.peso), ss = blocos.filter((b) => !b.grupo);
-  const ordem = [];
-  const passo = gs.length ? Math.max(1, Math.floor(ss.length / gs.length)) : 0;
-  let si = 0;
-  for (const g of gs) { ordem.push(g); for (let k = 0; k < passo && si < ss.length; k++) ordem.push(ss[si++]); }
-  while (si < ss.length) ordem.push(ss[si++]);
-  const total = ordem.reduce((s, b) => s + b.peso, 0) || 1;
-  const pos = [];
-  let acc = 0;
-  for (const b of ordem) {
-    const ang = -Math.PI / 2 + ((acc + b.peso / 2) / total) * 2 * Math.PI;
-    acc += b.peso;
-    if (!b.grupo) {
-      const it = b.itens[0];
-      const r = (it.tipo === "circulo" ? 0.55 : it.tipo === "pessoa" ? 0.8 : 0.95) * R;
-      pos.push({ ...it, x: Math.cos(ang) * r, y: Math.sin(ang) * r, r0: r });
-      continue;
-    }
-    const rg = R * 0.62, ax = Math.cos(ang) * rg, ay = Math.sin(ang) * rg;
-    b.itens.forEach((it, k) => { // girassol à volta da âncora do grupo
-      const d = 15 * Math.sqrt(k + 0.5), a = k * 2.39996;
-      pos.push({ ...it, x: ax + Math.cos(a) * d, y: ay + Math.sin(a) * d, r0: null });
-    });
-  }
-  for (const q of pos) q.raio = Math.max(q.tamanho / 2 + 8, (q.rotulo ?? 0) / 2 + 2);
-  const raioCentro = 50;
-  for (let it = 0; it < 260; it++) {
-    const centros = new Map();
-    for (const q of pos) if (q.grupo) { const c = centros.get(q.grupo) ?? { x: 0, y: 0, n: 0 }; c.x += q.x; c.y += q.y; c.n++; centros.set(q.grupo, c); }
-    for (const q of pos) if (q.grupo) { const c = centros.get(q.grupo); q.x += (c.x / c.n - q.x) * 0.03; q.y += (c.y / c.n - q.y) * 0.03; }
-    for (let i = 0; i < pos.length; i++) for (let j = i + 1; j < pos.length; j++) {
-      const a = pos[i], b = pos[j];
-      const extra = a.grupo !== b.grupo ? 10 : 0; // espaço entre manchas
-      const dx = b.x - a.x, dy = (b.y - a.y) * 1.2; const d = Math.hypot(dx, dy) || 0.01;
-      const min = a.raio + b.raio + extra;
-      if (d < min) { const m = (min - d) / 2 / d; a.x -= dx * m; a.y -= dy * m / 1.2; b.x += dx * m; b.y += dy * m / 1.2; }
-    }
-    for (const q of pos) {
-      const d = Math.hypot(q.x, q.y) || 0.01;
-      const alvo = q.r0 != null ? Math.max(q.r0, raioCentro + q.raio) : Math.max(d, raioCentro + 30 + q.raio);
-      const nd = d + (alvo - d) * (q.r0 != null ? 0.06 : 1); q.x *= nd / d; q.y *= nd / d;
-      q.x = Math.max(-W / 2 + q.raio, Math.min(W / 2 - q.raio, q.x));
-      q.y = Math.max(-H / 2 + q.raio, Math.min(H / 2 - q.raio - 8, q.y));
-    }
-  }
-  const manchas = [];
-  for (const g of grupos.keys()) {
-    const l = pos.filter((q) => q.grupo === g);
-    let x = l.reduce((s, q) => s + q.x, 0) / l.length, y = l.reduce((s, q) => s + q.y, 0) / l.length;
-    const r = Math.max(...l.map((q) => Math.hypot(q.x - x, q.y - y) + 22));
-    // A mancha inteira tem de caber no plano: empurra o grupo para dentro se for preciso.
-    const dx = Math.max(0, -W / 2 + 4 - (x - r)) - Math.max(0, x + r - (W / 2 - 4));
-    const dy = Math.max(0, -H / 2 + 16 - (y - r)) - Math.max(0, y + r - (H / 2 - 4));
-    for (const q of l) { q.x += dx; q.y += dy; }
-    x += dx; y += dy;
-    manchas.push({ grupo: g, x, y, r });
-  }
-  return { pos: new Map(pos.map((q) => [q.chave, { x: q.x, y: q.y }])), manchas };
 }
 
 /** Sectores largos para os atalhos (o sector gravado é texto livre). */
@@ -243,9 +127,17 @@ export function parecidos(a, b) {
   return pc.length >= 2 && pc[0] === pl[0] && pc.every((p) => pl.includes(p));
 }
 export function duplicados(entidades, ignorar = new Set()) {
-  const l = entidades.filter((e) => !e.e_eu && !e.sem_nome);
+  // Só compara dentro do mesmo balde (pessoas: mesmo primeiro nome; resto: mesmo nome limpo). Rápido com milhares.
+  const baldes = new Map();
+  for (const e of entidades) {
+    if (e.e_eu || e.sem_nome) continue;
+    const k = chaveNome(e.nome);
+    const b = e.tipo + "|" + (e.tipo === "pessoa" ? k.split(" ")[0] : k);
+    if (!baldes.has(b)) baldes.set(b, []);
+    baldes.get(b).push(e);
+  }
   const pares = [];
-  for (let i = 0; i < l.length; i++) for (let j = i + 1; j < l.length; j++) {
+  for (const l of baldes.values()) for (let i = 0; i < l.length; i++) for (let j = i + 1; j < l.length; j++) {
     if (!parecidos(l[i], l[j])) continue;
     const k = [l[i].id, l[j].id].sort().join("|");
     if (!ignorar.has(k)) pares.push([l[i], l[j]]);

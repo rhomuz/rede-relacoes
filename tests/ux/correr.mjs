@@ -1,4 +1,5 @@
-// Corre os 50 casos na app (Supabase e IA falsos), conta toques e verifica o resultado.
+// Corre os 50 casos na app (Supabase e IA falsos) numa rede fictícia de ~1000 pessoas, conta toques,
+// verifica o resultado e mede a rapidez dos ecrãs principais com o CPU 4× mais lento.
 // Uso: node tests/ux/correr.mjs [pasta-para-fotos]
 import { arrancar } from "./harness.mjs";
 import { CASOS } from "./casos.js";
@@ -57,7 +58,7 @@ for (const c of CASOS) {
         const txt = await page.locator("main").innerText();
         const usouIA = txt.includes("Sugestões da IA");
         ok = c.n === 30 ? txt.includes("A IA não encontrou") || txt.includes("Nada") : n > 0 && /Pede a|Conheces diretamente|Sem caminho/.test(txt);
-        nota = `${n} resultados${usouIA ? " (com IA)" : " (sem IA)"}; 1.º: ${txt.split("\n")[0]}`;
+        nota = `${n} resultados${usouIA ? " (com IA)" : " (sem IA)"}; ${(await page.locator("main .resumo").first().innerText().catch(() => "")).slice(0, 40)}`;
         if (fotos && [25, 33, 35].includes(c.n)) await page.screenshot({ path: `${fotos}/caso${c.n}.png`, fullPage: true });
       }
     } else if (c.tipo === "consulta") {
@@ -75,17 +76,21 @@ for (const c of CASOS) {
       if (c.dupMapa) {
         await page.evaluate((n) => { const d = JSON.parse(localStorage.getItem("mock-db")); d.entidades.push({ id: crypto.randomUUID(), tipo: "pessoa", nome: n, e_eu: false, sem_nome: false, criado_em: new Date().toISOString() }); localStorage.setItem("mock-db", JSON.stringify(d)); }, c.dupMapa);
         await page.reload(); await page.waitForTimeout(300); await ir("#procurar");
-        await tocar(".aviso-dup button:has-text('Rever')"); await tocar(".folha button.opcao:has-text('mesma')");
+        await tocar(".aviso-dup button:has-text('Rever')");
+        // Fila de duplicados: "Decidir depois" até aparecer o par certo.
+        for (let i = 0; i < 40 && (await page.locator(".dup-par .lado b", { hasText: c.dupMapa }).count()) < 2; i++) await tocar("button:has-text('Decidir depois')");
+        await tocar("button:has-text('São a mesma pessoa')");
         await page.waitForTimeout(5600);
-        ok = (await db()).entidades.filter((e) => e.nome === c.dupMapa).length === 1; nota = "juntado pelo aviso de duplicados"; }
+        ok = (await db()).entidades.filter((e) => e.nome === c.dupMapa).length === 1; nota = "juntado na fila de duplicados"; }
       if (c.tempo || c.forca) { await abrir(c.nome); await tocar(`.linha-item:has-text("${c.ligacao}") button.editar`);
         if (c.tempo) await tocar(".folha button:has-text('Passado')"); if (c.forca) await tocar(".folha button:has-text('Média')");
         await tocar(".folha button:has-text('Guardar')"); await page.waitForTimeout(250);
         const d = await db(); ok = d.relacoes.some((r) => r.tipo === c.ligacao && (c.tempo ? r.tempo === c.tempo : r.forca === c.forca)); }
       if (c.duplicado) {
         await page.evaluate((n) => { const d = JSON.parse(localStorage.getItem("mock-db")); d.entidades.push({ id: crypto.randomUUID(), tipo: "pessoa", nome: n, e_eu: false, sem_nome: false, criado_em: new Date().toISOString() }); localStorage.setItem("mock-db", JSON.stringify(d)); }, c.duplicado[1]);
-        await page.reload(); await page.waitForTimeout(300); await abrir(c.duplicado[0]); await tocar("button:has-text('Editar')");
-        await tocar(`.folha .linha-item:has-text("${c.duplicado[1]}")`); await page.waitForTimeout(250);
+        await page.reload(); await page.waitForTimeout(300); await abrir(c.duplicado[0]); await tocar("button:has-text('Juntar com')");
+        await escrever(".folha input[type=search]", c.duplicado[1]); await tocar(`.folha .linha-item:has-text("${c.duplicado[1]}")`);
+        await tocar(".folha button.opcao:has-text('mesma')"); await page.waitForTimeout(5600);
         ok = !(await existe(c.duplicado[1])); }
       if (c.apagar) { await abrir(c.nome); await tocar("button:has-text('Editar')"); await tocar(".folha button:has-text('Apagar " + c.nome + "')"); await page.waitForTimeout(250); ok = !(await existe(c.nome)); }
     }
@@ -93,8 +98,38 @@ for (const c of CASOS) {
   resultados.push({ n: c.n, tipo: c.tipo, ok, toques, nota });
   console.log(`${String(c.n).padStart(2)} ${ok ? "✓" : "✗"} ${c.tipo.padEnd(8)} ${String(toques).padStart(2)} toques  ${c.intencao.slice(0, 55).padEnd(55)} ${nota}`);
 }
+// ---------- Rapidez com ~1000 pessoas, num telemóvel lento (CPU 4× mais lento) ----------
+const LIMITE_MS = 800;
+const cdp = await ctx.newCDPSession(page);
+await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 });
+const medir = async (nome, acao, pronto) => { // pronto = texto que tem de aparecer no ecrã novo
+  // Espera que o ecrã mude mesmo (o texto do <main> diferente do de antes) e que o elemento esperado exista.
+  const antes = await page.locator("main").innerText();
+  const t0 = Date.now(); await acao();
+  await page.waitForFunction(([a, t]) => { const x = document.querySelector("main").innerText; return x !== a && x.toUpperCase().includes(t.toUpperCase()); }, [antes, pronto]);
+  const ms = Date.now() - t0;
+  console.log(`   ${ms <= LIMITE_MS ? "✓" : "✗"} ${nome.padEnd(34)} ${String(ms).padStart(5)} ms`);
+  return ms <= LIMITE_MS;
+};
+const idDe = (nome) => page.evaluate((n) => JSON.parse(localStorage.getItem("mock-db")).entidades.find((e) => e.nome === n).id, nome);
+console.log(`\nRapidez (${(await db()).entidades.length} entidades, CPU 4× mais lento, limite ${LIMITE_MS} ms):`);
+await page.goto(url + "#mais"); await page.reload(); await page.waitForSelector("nav#menu:not([hidden])");
+const rapidez = [
+  await medir("Abrir Procurar", () => page.click("nav a[data-v=procurar]"), "pessoas"),
+  await medir("Escrever “calçado”", () => page.fill("input[type=search]", "calçado"), "Conheces diretamente"),
+  await medir("Escrever um primeiro nome", () => page.fill("input[type=search]", "Gonçalo"), "Conheces diretamente"),
+  await (async () => { await page.locator("input[type=search]").blur(); await page.waitForTimeout(450); return true; })(),
+  await medir("Abrir Mapa", () => page.click("nav a[data-v=mapa]"), "Grupos"),
+  await medir("Abrir o maior grupo", () => page.locator("main a.linha-item").first().click(), "ordenadas por utilidade"),
+  await medir("Abrir pessoa do grupo", () => page.locator("main a.linha-item").first().click(), "Como chegas lá"),
+  await medir("Abrir empresa com 240 pessoas", async () => page.goto(url + "#ficha/" + await idDe("Modanet")), "Estiveram lá"),
+  await medir("Abrir fila de duplicados", () => page.goto(url + "#duplicados"), "Decidir depois"),
+];
+await cdp.send("Emulation.setCPUThrottlingRate", { rate: 1 });
+const rapidOk = rapidez.every(Boolean);
+
 const okN = resultados.filter((r) => r.ok).length;
 const media = (t) => { const l = resultados.filter((r) => r.tipo === t); return (l.reduce((a, r) => a + r.toques, 0) / l.length).toFixed(1); };
 console.log(`\n${okN}/50 ok · toques médios: captura ${media("captura")}, pesquisa ${media("pesquisa")}, consulta ${media("consulta")}, gestão ${media("gestao")}`);
 await fechar();
-process.exit(okN === 50 ? 0 : 1);
+process.exit(okN === 50 && rapidOk ? 0 : 1);

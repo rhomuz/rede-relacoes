@@ -1,8 +1,8 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } from "./config.js";
-import { encontrarCaminhos, filtrarEntidades } from "./lib/caminhos.js";
 import { mencionadas, normalizar } from "./lib/candidatos.js";
-import { niveis, vizinhos, circulos, dispor, disporGrupos, sectorLargo, SECTORES, duplicados, chaveNome, chavePar } from "./lib/mapa.js";
+import { sectorLargo, SECTORES, chaveNome, chavePar } from "./lib/mapa.js";
+import { criarIndice } from "./lib/indice.js";
 
 const sb = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
 const app = document.getElementById("app");
@@ -39,20 +39,30 @@ let rede = { entidades: [], relacoes: [], factos: [] };
 let euId = null;
 let euNome = "Eu"; // primeiro nome da conta (Google); "Eu" se não houver
 let NIVEL = new Map(); // distância de cada entidade a mim
+let IX = null; // índice da rede (ver lib/indice.js), refeito a cada carregamento
 let pronto = false;
 let proposta = null; // { texto, dados, respostas, daFila }
-const porId = (id) => rede.entidades.find((e) => e.id === id);
+const porId = (id) => IX?.porId.get(id) ?? rede.entidades.find((e) => e.id === id);
 
 async function carregarRede() {
-  const [e, r, f] = await Promise.all([
+  const [e, r, f, ig] = await Promise.all([
     sb.from("entidades").select("*").order("nome"),
     sb.from("relacoes").select("*"),
     sb.from("factos").select("*").order("criado_em"),
+    sb.from("duplicados_ignorados").select("par"),
   ]);
   for (const x of [e, r, f]) if (x.error) throw x.error;
   rede = { entidades: e.data, relacoes: r.data, factos: f.data };
   euId = rede.entidades.find((x) => x.e_eu)?.id ?? null;
-  NIVEL = niveis(rede.relacoes, euId);
+  // "Não são duplicados": na base de dados (todos os aparelhos); os que ficaram só neste aparelho sobem uma vez.
+  const locais = JSON.parse(localStorage.getItem("dup-ignorados") ?? "[]");
+  if (!ig.error) {
+    const naBD = new Set(ig.data.map((x) => x.par));
+    const subir = locais.filter((k) => !naBD.has(k));
+    if (subir.length && !(await sb.from("duplicados_ignorados").insert(subir.map((par) => ({ par })))).error) localStorage.removeItem("dup-ignorados");
+    ignorados = new Set([...naBD, ...subir]);
+  } else ignorados = new Set(locais);
+  reindexar();
 }
 
 async function chamarFuncao(nome, corpo) {
@@ -262,22 +272,23 @@ const metaRelacao = (r) => [r.tempo !== "atual" && ({ passado: "no passado", fut
   .filter(Boolean).join(" · ");
 
 // ---------- rotas ----------
-const VOLTAR = new Set(["ficha", "confirmar", "importar", "feedback"]);
 function router() {
   if (!pronto) return;
   document.querySelector(".folha-fundo")?.remove(); document.body.classList.remove("com-folha");
   let [v, arg] = location.hash.slice(1).split("/");
   if (v === "lista" || v === "pesquisar") v = "procurar";
-  const separador = { captar: "captar", confirmar: "captar", procurar: "procurar", ficha: "procurar", mais: "mais", importar: "mais", feedback: "mais" }[v] ?? "captar";
-  for (const a of document.querySelectorAll("#menu a")) a.classList.toggle("ativo", a.dataset.v === separador);
-  const vistas = { captar: vCaptar, confirmar: vConfirmar, procurar: vProcurar, ficha: vFicha, mais: vMais, feedback: vFeedback, importar: vImportar };
+  const separador = { captar: "captar", confirmar: "captar", procurar: "procurar", ficha: "procurar", duplicados: "procurar",
+    mapa: "mapa", grupo: "mapa", mais: "mais", importar: "mais", feedback: "mais" }[v] ?? "procurar";
+  for (const a of document.querySelectorAll("#menu a")) {
+    a.classList.toggle("ativo", a.dataset.v === separador);
+    if (a.dataset.v === separador) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+  }
+  const vistas = { captar: vCaptar, confirmar: vConfirmar, procurar: vProcurar, ficha: vFicha, mapa: vMapa, grupo: vGrupo,
+    duplicados: vDuplicados, mais: vMais, feedback: vFeedback, importar: vImportar };
   const semMenu = v === "confirmar";
   document.body.classList.toggle("sem-menu", semMenu);
-  document.body.classList.toggle("escuro", v === "procurar");
-  document.querySelector('meta[name="theme-color"]').content = v === "procurar" ? "#0d1726" : "#f4f5f7";
-  if (v !== "procurar") redesenharProcurar = null;
   document.getElementById("menu").hidden = semMenu;
-  (vistas[v] ?? vCaptar)(arg && decodeURIComponent(arg));
+  (vistas[v] ?? vProcurar)(arg && decodeURIComponent(arg));
 }
 addEventListener("hashchange", router);
 document.getElementById("btn-voltar").addEventListener("click", () => {
@@ -539,111 +550,136 @@ function vConfirmar() {
   vConfirmarCorpo();
 }
 
-// ---------- procurar (lista + pesquisa juntas) ----------
+// ---------- índice da rede (calculado uma vez por carregamento) ----------
+function reindexar() { IX = criarIndice(rede, euId); NIVEL = IX.nivel; }
+const ligacoesDe = (id) => IX.ligacoes(id);
+const outroLado = (r, id) => porId(r.origem_id === id ? r.destino_id : r.origem_id);
+const comigo = (id) => ligacoesDe(id).filter((r) => r.origem_id === euId || r.destino_id === euId);
+const PESO = { forte: 3, media: 2, fraca: 1 };
+const primeiroNome = (e) => e.tipo === "pessoa" && !e.sem_nome ? e.nome.split(/\s+/)[0] : e.nome;
+const plural = (n, um, varios) => `${n} ${n === 1 ? um : varios}`;
+const svgEl = (n, a = {}) => { const x = document.createElementNS("http://www.w3.org/2000/svg", n); for (const k in a) x.setAttribute(k, a[k]); return x; };
+const iniciaisNo = (e) => e.e_eu ? iniciais(euNome) : e.tipo === "pessoa" ? iniciais(e.nome)
+  : (e.nome.replace(/[^\p{L}\p{N} ]/gu, "").split(/\s+/).filter((p) => p.length > 2).slice(0, 2).map((p) => p[0]).join("") || e.nome[0] || "?").toUpperCase();
+const COR_NIVEL = ["#14202e", "var(--n1)", "var(--n2)", "var(--n3)", "var(--n4)"];
+const corNivel = (id) => COR_NIVEL[Math.min(nivelDe(id), 4)] ?? "var(--n4)";
+
+/** Onde a pessoa está agora (primeira organização com ligação atual), para a linha de baixo. */
+function ondeEsta(e) {
+  const v = IX.vizinhos(e.id).find((w) => w.e.tipo !== "pessoa" && w.tempo === "atual" && !w.e.e_eu);
+  return v ? `${v.rels[0]} ${v.e.nome}` : null;
+}
+function subEntidade(e) {
+  if (e.tipo === "pessoa") return e.descricao || ondeEsta(e) || (comigo(e.id)[0]?.contexto) || nomeTipo[e.tipo];
+  return [e.sector || e.descricao || nomeTipo[e.tipo], plural(IX.contactos(e.id), "pessoa", "pessoas")].join(" · ");
+}
+
+/** "Conheces diretamente" / "Pede a X" / "Pela empresa X" / "Sem caminho até ti". */
+function viaDe(id) {
+  const n = nivelDe(id);
+  if (n === 1) return h("span", { class: "via direto" }, "Conheces diretamente");
+  if (!Number.isFinite(n)) return h("span", { class: "via nenhum" }, "Sem caminho até ti");
+  const p = IX.aQuemPedir(id);
+  if (p) return h("span", { class: "via" }, "Pede a ", h("b", {}, p.nome));
+  const org = porId(IX.caminho(id).nos[1]);
+  return h("span", { class: "via" }, "Pela ", h("b", {}, nomeCurto(org)));
+}
+/** Caminho completo em etiquetas: Eu › trabalhou com › Ana › conhece › Rui. */
+function linhaCaminho(id) {
+  const c = IX.caminho(id);
+  if (!c || c.nos.length < 3) return null;
+  return h("span", { class: "caminho" }, c.nos.map((x, i) => [
+    i > 0 && h("em", {}, c.arestas[i - 1].tipo, " ›"),
+    h("span", { class: x === euId ? "eu" : "" }, x === euId ? euNome : primeiroNome(porId(x))),
+  ]));
+}
+
+function linhaPessoa(e, { motivo, caminho = false } = {}) {
+  return h("a", { class: "linha-item", href: "#ficha/" + e.id }, avatar(e),
+    h("span", { class: "corpo" },
+      h("b", {}, e.nome, e.sem_nome && h("span", { class: "etiqueta" }, "sem nome")),
+      h("span", { class: "sub" }, motivo || subEntidade(e)),
+      viaDe(e.id), caminho && nivelDe(e.id) > 1 && linhaCaminho(e.id)),
+    grau(e.id));
+}
+function linhaEmpresa(e, { motivo } = {}) {
+  const gente = IX.vizinhos(e.id).filter((v) => v.e.tipo === "pessoa" && !v.e.e_eu).map((v) => v.e)
+    .sort((a, b) => nivelDe(a.id) - nivelDe(b.id));
+  const eu = nivelDe(e.id) === 1 ? comigo(e.id)[0] : null;
+  const melhor = gente[0];
+  const via = eu ? h("span", { class: "via direto" }, "Tu: ", eu.tipo)
+    : melhor && nivelDe(melhor.id) === 1 ? h("span", { class: "via direto" }, "Conheces ", h("b", {}, melhor.nome))
+    : melhor && IX.aQuemPedir(melhor.id) ? h("span", { class: "via" }, "Pede a ", h("b", {}, IX.aQuemPedir(melhor.id).nome))
+    : viaDe(e.id);
+  return h("a", { class: "linha-item", href: "#ficha/" + e.id }, avatar(e),
+    h("span", { class: "corpo" }, h("b", {}, e.nome), h("span", { class: "sub" }, motivo || subEntidade(e)), via),
+    grau(e.id));
+}
+const linhaEntidade = (e, opts) => e.tipo === "pessoa" ? linhaPessoa(e, opts) : linhaEmpresa(e, opts);
+
+/** Secção com título, as primeiras N linhas e "Ver as N" que mostra o resto ali mesmo. */
+function bloco(tituloB, itens, desenhar, { mostrar: n = 6, max = 300 } = {}) {
+  if (!itens.length) return null;
+  const lista = h("div", { class: "lista" }, itens.slice(0, n).map(desenhar));
+  const mais = itens.length > n && h("button", { type: "button", class: "ver-mais", onclick: () => {
+    lista.replaceChildren(...nos(itens.slice(0, max).map(desenhar)));
+    mais.replaceWith(itens.length > max ? h("p", { class: "pequeno centro" }, `Mostradas ${max}. Procura para afinar.`) : "");
+  } }, `Ver as ${itens.length}`);
+  return [tituloB && h("h3", {}, tituloB), lista, mais];
+}
+
+// ---------- pesquisa local (sem IA) ----------
 const PALAVRAS_VAZIAS = new Set(("quem me mim pode podem poderia apresenta apresentar apresente apresentam faz fazer chegar " +
   "a as o os ao aos à às da de do das dos na no nas nos em um uma uns umas alguem alguém conheco conheço conhece conhecemos " +
   "preciso precisava quero queria que e ou para com por sobre empresa empresas pessoa pessoas tenho sabe percebe trabalha trabalham " +
   "lá la ai aí algum alguma onde qual quais é").split(" ").map(normalizar));
 function termosUteis(q) { return normalizar(q).split(/[^a-z0-9]+/).filter((p) => p && !PALAVRAS_VAZIAS.has(p)); }
 
-/** Pesquisa local, sem IA: nomes, descrições, sectores, notas e factos. */
+/** Pesquisa local, sem IA: nomes, descrições, sectores, notas e factos (texto pré-calculado no índice). */
 function procurarLocal(q) {
   const termos = termosUteis(q);
   if (!termos.length) return [];
-  const factosPor = new Map();
-  for (const f of rede.factos) factosPor.set(f.entidade_id, (factosPor.get(f.entidade_id) ?? "") + " " + f.texto);
-  const alvo = (e) => normalizar([e.nome, e.descricao, e.sector, e.notas, factosPor.get(e.id)].join(" "));
   const raiz = (t) => t.length > 5 ? t.slice(0, t.length - 2) : t; // "designer" encontra "design"
   const lista = rede.entidades.filter((e) => !e.e_eu);
-  let r = lista.filter((e) => termos.every((t) => alvo(e).includes(raiz(t))));
+  let r = lista.filter((e) => termos.every((t) => IX.texto(e.id).includes(raiz(t))));
   if (!r.length) r = mencionadas(lista, q);
-  if (!r.length) r = lista.filter((e) => termos.some((t) => t.length >= 4 && alvo(e).includes(raiz(t))));
-  // Nome primeiro, depois o resto.
+  if (!r.length) r = lista.filter((e) => termos.some((t) => t.length >= 4 && IX.texto(e.id).includes(raiz(t))));
   const noNome = (e) => termos.some((t) => normalizar(e.nome).includes(t)) ? 0 : 1;
-  const prox = new Map(r.slice(0, 40).map((e) => [e.id, proximidade(e.id)]));
-  return r.sort((a, b) => noNome(a) - noNome(b) || (prox.get(b.id) ?? 0) - (prox.get(a.id) ?? 0) || a.nome.localeCompare(b.nome, "pt"));
+  return r.sort((a, b) => noNome(a) - noNome(b) || nivelDe(a.id) - nivelDe(b.id) || a.nome.localeCompare(b.nome, "pt"));
 }
 
-/** 0 a 1: quão perto de mim está (para ordenar resultados). */
-function proximidade(id) {
-  const d = ligadoDireto(id);
-  if (d) return 1 + (PESO[d.forca] ?? 0) / 10;
-  return melhorCaminho(id)?.pontuacao ?? 0;
+/** Separa os encontrados em: pessoas (mais quem está agora nas empresas encontradas) e empresas. */
+function arrumar(encontrados, motivos = new Map()) {
+  const orgs = encontrados.filter((e) => e.tipo !== "pessoa");
+  const pessoas = new Map(encontrados.filter((e) => e.tipo === "pessoa").map((e) => [e.id, e]));
+  if (orgs.length <= 60) for (const o of orgs) for (const v of IX.vizinhos(o.id)) {
+    if (v.e.tipo !== "pessoa" || v.e.e_eu || v.tempo !== "atual" || pessoas.has(v.e.id)) continue;
+    pessoas.set(v.e.id, v.e); if (!motivos.has(v.e.id)) motivos.set(v.e.id, `${v.rels[0]} ${o.nome}`);
+  }
+  const ps = [...pessoas.values()];
+  return {
+    orgs, pessoas: ps, motivos,
+    direto: ps.filter((p) => nivelDe(p.id) === 1),
+    longe: ps.filter((p) => nivelDe(p.id) > 1).sort((a, b) => nivelDe(a.id) - nivelDe(b.id)),
+  };
 }
-function ligacoesDe(id) { return rede.relacoes.filter((r) => r.origem_id === id || r.destino_id === id); }
-const outroLado = (r, id) => porId(r.origem_id === id ? r.destino_id : r.origem_id);
-function ligadoDireto(id) { return ligacoesDe(id).find((r) => r.origem_id === euId || r.destino_id === euId); }
-function melhorCaminho(id) {
-  if (id === euId) return null;
-  return encontrarCaminhos(rede, euId, [id], { porAlvo: 3 })[0] ?? null;
-}
-/** Linha de "como chego lá" para mostrar debaixo de um resultado. */
-function resumoCaminho(id) {
-  const dir = ligadoDireto(id);
-  if (dir) return h("span", { class: "via direto" }, "Conheces diretamente");
-  const c = melhorCaminho(id);
-  if (!c) return h("span", { class: "via nenhum" }, "Sem caminho até ti");
-  const meio = c.nos.slice(1, -1).map(porId).filter((x) => x?.tipo === "pessoa").map(nomeCurto);
-  return h("span", { class: "via" }, "Pede a ", h("b", {}, meio.join(" → ") || nomeCurto(porId(c.nos[1]))));
-}
-
-function linhaEntidade(e, { motivo, caminho = false } = {}) {
-  const pessoasLa = e.tipo !== "pessoa"
-    ? ligacoesDe(e.id).map((r) => outroLado(r, e.id)).filter((x) => x && x.tipo === "pessoa" && !x.e_eu).map((x) => x.nome) : [];
-  return h("a", { class: "linha-item", href: "#ficha/" + e.id },
-    avatar(e),
-    h("span", { class: "corpo" },
-      h("b", {}, e.nome, e.sem_nome && h("span", { class: "etiqueta" }, "sem nome")),
-      h("span", { class: "sub" }, motivo || [e.descricao, e.sector].filter(Boolean).join(" · ") || nomeTipo[e.tipo]),
-      pessoasLa.length > 0 && h("span", { class: "sub" }, "👤 " + pessoasLa.slice(0, 3).join(", ") + (pessoasLa.length > 3 ? ` +${pessoasLa.length - 3}` : "")),
-      caminho && resumoCaminho(e.id)),
-    h("span", { class: "seta", "aria-hidden": "true" }, "›"));
+/** "A quem pedir": as pessoas que conheço que levam a mais alvos. */
+function aQuemPedirAgrupado(longe) {
+  const m = new Map();
+  for (const p of longe) { const q = IX.aQuemPedir(p.id); if (!q) continue; if (!m.has(q.id)) m.set(q.id, []); m.get(q.id).push(p); }
+  return [...m.entries()].sort((a, b) => b[1].length - a[1].length).slice(0, 5).map(([id, alvos]) => ({ ponte: porId(id), alvos }));
 }
 
-// ---------- procurar: mapa da rede com o utilizador no centro ----------
-let estadoProcura = { q: "", sector: "", ia: null, pilha: [] };
+// ---------- procurar (ecrã principal: lista primeiro) ----------
+let estadoProcura = { q: "", sector: "", ia: null };
 const recentes = {
   ler: () => JSON.parse(localStorage.getItem("pesquisas") ?? "[]"),
   juntar(q) { q = q.trim(); if (q.length < 2) return; localStorage.setItem("pesquisas", JSON.stringify([q, ...this.ler().filter((x) => x !== q)].slice(0, 6))); },
 };
-const dupIgnorados = {
-  ler: () => new Set(JSON.parse(localStorage.getItem("dup-ignorados") ?? "[]")),
-  juntar(k) { localStorage.setItem("dup-ignorados", JSON.stringify([...this.ler(), k])); },
+const vistos = {
+  ler: () => JSON.parse(localStorage.getItem("vistos") ?? "[]"),
+  juntar(id) { localStorage.setItem("vistos", JSON.stringify([id, ...this.ler().filter((x) => x !== id)].slice(0, 8))); },
 };
-const rotuloNo = (e) => {
-  if (e.e_eu) return euNome;
-  if (e.tipo !== "pessoa" || e.sem_nome) return e.nome;
-  const p = e.nome.split(/\s+/);
-  return p.length > 1 ? `${p[0]} ${p[p.length - 1][0]}.` : e.nome;
-};
-const iniciaisNo = (e) => e.tipo === "pessoa" ? iniciais(e.nome) : (e.nome.replace(/[^\p{L}\p{N} ]/gu, "").split(/\s+/).filter(Boolean).slice(0, 2).map((p) => p[0]).join("") || "?").toUpperCase();
-const svgEl = (n, a = {}) => { const x = document.createElementNS("http://www.w3.org/2000/svg", n); for (const k in a) x.setAttribute(k, a[k]); return x; };
-
-/** Cada grupo à volta de mim é mancha leve (aberto) ou círculo fechado. Grupos grandes começam fechados. */
-const modoGrupo = {
-  ler: () => JSON.parse(localStorage.getItem("modo-grupos") ?? "{}"),
-  definir(nome, modo) { localStorage.setItem("modo-grupos", JSON.stringify({ ...this.ler(), [nome]: modo })); },
-  fechado(c) { const m = this.ler()[c.nome]; return m ? m === "fechado" : c.membros.length > 40; },
-};
-/** O que está no centro do mapa e à volta. */
-function vistaMapa() {
-  const topo = estadoProcura.pilha.at(-1) ?? { id: euId };
-  if (topo.circulo) {
-    const c = circulos(rede, euId).circulos.find((x) => x.nome === topo.circulo);
-    if (!c) { estadoProcura.pilha.pop(); return vistaMapa(); }
-    return { circulo: c, itens: c.membros.map((v) => ({ v })) };
-  }
-  const centro = porId(topo.id);
-  if (!centro) { estadoProcura.pilha = []; return vistaMapa(); }
-  if (centro.id !== euId) return { centro, itens: vizinhos(rede, centro.id).map((v) => ({ v })) };
-  const { circulos: cs, soltos } = circulos(rede, euId);
-  const itens = [];
-  for (const c of cs) {
-    if (modoGrupo.fechado(c)) itens.push({ c });
-    else for (const v of c.membros) itens.push({ v, grupo: c.nome });
-  }
-  return { centro, itens: [...itens, ...soltos.map((v) => ({ v }))] };
-}
 
 function vProcurar() {
   titulo("Procurar");
@@ -658,14 +694,9 @@ function vProcurar() {
     ev.preventDefault(); entrada.blur();
     estadoProcura.q = entrada.value; estadoProcura.sector = ""; recentes.juntar(entrada.value);
     if (estadoProcura.q.trim() && !procurarLocal(estadoProcura.q).length) perguntarIA(); else desenhar();
-  } }, icone('<circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M15.5 15.5L21 21" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>', 20), entrada);
+  } }, entrada);
   const chips = h("div", { class: "chips-sector" });
-  const trilho = h("div", { class: "trilho" });
-  const mapa = h("div", { class: "mapa", "aria-label": "Mapa da rede" });
-  const legenda = h("div", { class: "legenda-mapa" },
-    h("span", {}, h("i", { class: "n1" }), "conheces"), h("span", {}, h("i", { class: "n2" }), "2.º nível"),
-    h("span", {}, h("i", { class: "n3" }), "3.º nível"), h("span", {}, h("i", { class: "n4" }), "4.º+"), h("span", {}, "– – passado"));
-  const res = h("div", { class: "folha-lista", "aria-live": "polite" });
+  const res = h("div", { "aria-live": "polite" });
   res.addEventListener("click", (ev) => { if (ev.target.closest("a.linha-item")) recentes.juntar(entrada.value); });
 
   async function perguntarIA() {
@@ -676,144 +707,44 @@ function vProcurar() {
     catch (e) { estadoProcura.ia = { q, erro: e.message, alvos: [] }; }
     desenhar();
   }
-  const ir = (passo) => { estadoProcura.pilha.push(passo); estadoProcura.q = ""; estadoProcura.sector = ""; entrada.value = ""; desenhar(); window.scrollTo({ top: 0, behavior: "smooth" }); };
-  const voltarA = (k) => { estadoProcura.pilha = estadoProcura.pilha.slice(0, k); desenhar(); };
-
-  /** Ids que correspondem à pesquisa ou ao sector (para acender o mapa). */
-  function alvos() {
-    if (estadoProcura.sector) return rede.entidades.filter((e) => sectorLargo(e) === estadoProcura.sector);
-    const q = estadoProcura.q.trim();
-    if (!q) return null;
-    const ia = estadoProcura.ia?.q === q ? estadoProcura.ia.alvos.map((a) => porId(a.id)).filter(Boolean) : [];
-    return [...procurarLocal(q), ...ia];
-  }
 
   function desenharChips() {
     const conta = new Map();
     for (const e of rede.entidades) { const s = sectorLargo(e); if (s) conta.set(s, (conta.get(s) ?? 0) + 1); }
-    chips.replaceChildren(...SECTORES.map(([s]) => s).filter((s) => conta.has(s)).sort((a, b) => conta.get(b) - conta.get(a))
-      .map((s) => h("button", { type: "button", class: "chip-sector" + (estadoProcura.sector === s ? " on" : ""), onclick: () => {
-        estadoProcura.sector = estadoProcura.sector === s ? "" : s; estadoProcura.q = ""; entrada.value = ""; estadoProcura.pilha = []; desenhar();
-      } }, s, h("b", {}, conta.get(s)))));
-  }
-
-  function desenharTrilho() {
-    const p = estadoProcura.pilha;
-    if (!p.length) { trilho.replaceChildren(h("span", {}, "Toca para explorar · mantém e arrasta para juntar ou ligar")); return; }
-    const nome = (x) => x.circulo ?? nomeCurto(porId(x.id));
-    trilho.replaceChildren(...nos([
-      h("button", { type: "button", onclick: () => voltarA(0) }, "← " + euNome),
-      p.map((x, k) => [h("span", {}, "›"), k === p.length - 1 ? h("b", {}, nome(x)) : h("button", { type: "button", onclick: () => voltarA(k + 1) }, nome(x))]),
+    const sectores = SECTORES.map(([s]) => s).filter((s) => conta.has(s)).sort((a, b) => conta.get(b) - conta.get(a));
+    const usar = (s) => { estadoProcura.sector = estadoProcura.sector === s ? "" : s; estadoProcura.q = ""; entrada.value = ""; estadoProcura.ia = null; desenhar(); };
+    chips.replaceChildren(...nos([
+      !estadoProcura.q && !estadoProcura.sector && recentes.ler().slice(0, 4).map((x) => h("button", { type: "button", class: "chip recente",
+        onclick: () => { entrada.value = estadoProcura.q = x; desenhar(); } }, "↺ " + x)),
+      sectores.map((s) => h("button", { type: "button", class: "chip-sector" + (estadoProcura.sector === s ? " on" : ""), onclick: () => usar(s) },
+        s, h("b", {}, conta.get(s)))),
     ]));
   }
 
-  function desenharMapa(acesos) {
-    const W = mapa.clientWidth || Math.min(innerWidth, 640), H = Math.round(W * 1.1);
-    mapa.style.height = H + "px";
-    const { centro, circulo, itens } = vistaMapa();
-    // Plano virtual maior quando há muitos pontos; começa encaixado no ecrã e dá para fazer zoom.
-    const k = Math.max(1, Math.sqrt(itens.length / 22));
-    const PW = Math.round(W * k), PH = Math.round(H * k);
-    const svg = svgEl("svg", { viewBox: `0 0 ${PW} ${PH}`, width: PW, height: PH, "aria-hidden": "true" });
-    const cx = PW / 2, cy = PH / 2, R = Math.min(PW, PH) / 2 - 30;
-    for (const f of [0.55, 0.8, 0.95]) svg.append(svgEl("circle", { class: "anel", cx, cy, r: R * f }));
-    const filtrar = !!acesos;
-    const corresponde = (id) => acesos?.has(id);
-    // Quem está no caminho até cada alvo (para acender também a pessoa a quem pedir).
-    const noCaminho = new Set();
-    if (acesos) for (const id of [...acesos].slice(0, 30)) for (const n of melhorCaminho(id)?.nos ?? []) noCaminho.add(n);
-    const perto = (id) => corresponde(id) || noCaminho.has(id) || vizinhos(rede, id).some((w) => corresponde(w.e.id));
-    const chave = (i) => i.c ? "c:" + i.c.nome : i.v.e.id;
-    const tamGrupo = new Map(); for (const i of itens) if (i.grupo) tamGrupo.set(i.grupo, (tamGrupo.get(i.grupo) ?? 0) + 1);
-    const { pos, manchas } = disporGrupos(itens.map((i) => ({
-      chave: chave(i), grupo: i.grupo, tipo: i.c ? "circulo" : i.v.e.tipo === "pessoa" ? "pessoa" : "outro",
-      tamanho: i.c ? 40 + Math.sqrt(i.c.membros.length) * 4 : i.grupo ? (tamGrupo.get(i.grupo) > 12 ? 34 : 26) : 30,
-      rotulo: i.grupo && tamGrupo.get(i.grupo) > 12 ? 0 : Math.min((i.c ? i.c.nome : rotuloNo(i.v.e)).length, 16) * 6.2,
-    })), PW, PH);
-    const nosEl = [];
-    // Manchas: a empresa como fundo leve; toca no nome para a fechar em círculo.
-    for (const m of manchas) {
-      const membros = itens.filter((i) => i.grupo === m.grupo);
-      const ok = !filtrar || membros.some((i) => perto(i.v.e.id));
-      const mx = cx + m.x, my = cy + m.y;
-      const ang = Math.atan2(m.y, m.x), r = Math.hypot(m.x, m.y);
-      const qx = (cx + mx) / 2 + Math.cos(ang + Math.PI / 2) * r * 0.08, qy = (cy + my) / 2 + Math.sin(ang + Math.PI / 2) * r * 0.08;
-      svg.append(svgEl("path", { class: "aresta n1 grupo" + (ok ? "" : " apagada"), d: `M${cx},${cy} Q${qx},${qy} ${mx},${my}` }));
-      svg.append(svgEl("circle", { class: "mancha" + (ok ? "" : " apagada"), cx: mx, cy: my, r: m.r }));
-      const rot = h("button", { type: "button", class: "rotulo-mancha" + (ok ? "" : " apagado"), onclick: () => menuGrupo(m.grupo, membros.length) },
-        m.grupo, h("b", {}, membros.length));
-      rot.style.left = mx + "px"; rot.style.top = my - m.r + "px";
-      nosEl.push(rot);
-    }
-    itens.forEach((i, n) => {
-      const p = pos.get(chave(i)); const x = cx + p.x, y = cy + p.y;
-      const ok = !filtrar || (i.c ? i.c.membros.some((m) => perto(m.e.id)) : perto(i.v.e.id));
-      if (!i.grupo) {
-        const ang = Math.atan2(p.y, p.x), r = Math.hypot(p.x, p.y);
-        const mx = (cx + x) / 2 + Math.cos(ang + Math.PI / 2) * r * 0.08, my = (cy + y) / 2 + Math.sin(ang + Math.PI / 2) * r * 0.08;
-        const nivelAresta = i.c ? 1 : Math.max(nivelDe(i.v.e.id), centro ? nivelDe(centro.id) : 1, 1);
-        svg.append(svgEl("path", { class: "aresta n" + Math.min(nivelAresta, 4) + (ok ? "" : " apagada"), d: `M${cx},${cy} Q${mx},${my} ${x},${y}`,
-          "stroke-dasharray": !i.c && i.v.tempo === "passado" ? "4 4" : "" }));
-      }
-      let no;
-      if (i.c) {
-        const tam = Math.round(40 + Math.sqrt(i.c.membros.length) * 4);
-        no = h("button", { type: "button", class: "no circulo" + (ok ? (filtrar ? " aceso" : "") : " apagado"), "aria-label": `${i.c.nome}, ${i.c.membros.length}`,
-          onclick: () => ir({ circulo: i.c.nome }) },
-          h("span", { class: "disco", style: `width:${tam}px;height:${tam}px` }, i.c.membros.length), h("span", { class: "nome" }, i.c.nome));
-      } else {
-        const e = i.v.e;
-        const grande = i.grupo && tamGrupo.get(i.grupo) > 12;
-        no = h("button", { type: "button", class: `no ${e.tipo} ${e.e_eu ? "eu" : classeNivel(e.id)}${i.grupo ? " membro" : ""}${grande ? " so-perto" : ""}${i.v.tempo === "passado" ? " passado" : ""}${ok ? "" : " apagado"}${filtrar && corresponde(e.id) ? " aceso" : ""}`,
-          "aria-label": e.e_eu ? euNome : e.nome, "data-id": e.id, onclick: () => (e.e_eu ? voltarA(0) : ir({ id: e.id })) },
-          h("span", { class: "disco" }, e.e_eu ? euNome : iniciaisNo(e)), !e.e_eu && h("span", { class: "nome" }, rotuloNo(e)));
-      }
-      no.style.left = x + "px"; no.style.top = y + "px"; no.style.animationDelay = Math.min(n, 60) * 10 + "ms";
-      nosEl.push(no);
-    });
-    const c = circulo
-      ? h("div", { class: "centro circulo" }, h("span", { class: "disco" }, circulo.membros.length), h("span", { class: "nome" }, circulo.nome))
-      : h("button", { type: "button", class: "centro " + centro.tipo + (centro.e_eu ? " eu" : ""), "data-id": centro.id, "aria-label": "Abrir ficha de " + nomeCurto(centro),
-          onclick: () => { location.hash = "ficha/" + centro.id; } },
-          h("span", { class: "disco" }, centro.e_eu ? euNome : iniciaisNo(centro)), !centro.e_eu && h("span", { class: "nome" }, centro.nome));
-    c.style.left = cx + "px"; c.style.top = cy + "px";
-    const plano = h("div", { class: "plano" }, svg, ...nosEl, c);
-    plano.style.width = PW + "px"; plano.style.height = PH + "px";
-    const repor = h("button", { type: "button", class: "repor-zoom", "aria-label": "Ver tudo", hidden: true }, "⤢");
-    mapa.replaceChildren(plano, repor);
-    zoomMapa(mapa, plano, repor, W / PW, JSON.stringify(estadoProcura.pilha.at(-1) ?? "eu") + PW);
+  function resultados(encontrados, { motivos, cabecalho } = {}) {
+    const r = arrumar(encontrados, motivos);
+    const pontes = r.longe.length > 3 ? aQuemPedirAgrupado(r.longe) : [];
+    const m = (p) => r.motivos.get(p.id);
+    return [
+      h("p", { class: "resumo" }, cabecalho ?? [plural(r.pessoas.length, "pessoa", "pessoas"), r.orgs.length && plural(r.orgs.length, "empresa ou grupo", "empresas e grupos")].filter(Boolean).join(" · ")),
+      pontes.length > 0 && bloco("A quem pedir", pontes, ({ ponte, alvos }) => h("a", { class: "linha-item", href: "#ficha/" + ponte.id }, avatar(ponte),
+        h("span", { class: "corpo" }, h("b", {}, ponte.nome),
+          h("span", { class: "sub" }, nivelDe(ponte.id) === 1 ? "conheces diretamente" : `a ${nivelDe(ponte.id)} passos`),
+          h("span", { class: "via" }, "chega a ", alvos.slice(0, 2).map((a) => primeiroNome(a) + (ondeEsta(a) ? ` (${ondeEsta(a).replace(/^.* (em|de) /, "")})` : "")).join(", "),
+            alvos.length > 2 ? ` e mais ${alvos.length - 2}` : "")),
+        grau(ponte.id)), { mostrar: 3 }),
+      bloco(`Conheces diretamente (${r.direto.length})`, r.direto, (p) => linhaPessoa(p, { motivo: m(p) })),
+      bloco(`Através de alguém (${r.longe.length})`, r.longe, (p) => linhaPessoa(p, { motivo: m(p), caminho: true })),
+      bloco(`Empresas e grupos (${r.orgs.length})`, r.orgs, (e) => linhaEmpresa(e, { motivo: m(e) })),
+    ];
   }
 
-  /** Toque no nome de uma mancha: fechar em círculo ou ver só esse grupo. */
-  function menuGrupo(nome, n) {
-    const f = folha(nome + " · " + n);
-    junta(f.caixa,
-      h("button", { type: "button", class: "opcao", onclick: () => { modoGrupo.definir(nome, "fechado"); f.fechar(); desenhar(); } },
-        h("span", { class: "ico" }, "●"), h("span", { class: "corpo" }, h("b", {}, "Fechar em círculo"), h("span", { class: "sub" }, "Fica uma só bola com o número. Podes voltar a abrir."))),
-      h("button", { type: "button", class: "opcao", onclick: () => { f.fechar(); ir({ circulo: nome }); } },
-        h("span", { class: "ico" }, "◎"), h("span", { class: "corpo" }, h("b", {}, "Ver só este grupo"), h("span", { class: "sub" }, "Abre o grupo com as pessoas à volta."))));
-  }
-
-  function linhaLigacao(v) {
-    const e = v.e;
-    return h("a", { class: "linha-item", href: "#ficha/" + e.id }, avatar(e),
-      h("span", { class: "corpo" }, h("b", {}, nomeCurto(e)), h("span", { class: "sub" }, v.rels.join(" · ") + (v.tempo === "passado" ? " · antes" : ""))),
-      !e.e_eu && grau(e.id));
-  }
-  function linhaCirculo(c) {
-    return h("button", { type: "button", class: "linha-item", onclick: () => ir({ circulo: c.nome }) },
-      h("span", { class: "avatar circulo" }, c.membros.length),
-      h("span", { class: "corpo" }, h("b", {}, c.nome), h("span", { class: "sub" }, c.membros.slice(0, 3).map((m) => primeiroNome(m.e)).join(", ") + (c.membros.length > 3 ? ` e mais ${c.membros.length - 3}` : ""))),
-      h("span", { class: "seta", "aria-hidden": "true" }, "›"));
-  }
-
-  function desenharLista() {
+  function desenhar() {
+    desenharChips();
     const q = estadoProcura.q.trim();
     if (estadoProcura.sector) {
-      const l = rede.entidades.filter((e) => sectorLargo(e) === estadoProcura.sector)
-        .sort((a, b) => nivelDe(a.id) - nivelDe(b.id) || a.nome.localeCompare(b.nome, "pt"));
-      res.replaceChildren(...nos([h("div", { class: "cab-lista" }, h("h2", {}, "Quem te leva lá"), h("span", {}, `${l.length} em ${estadoProcura.sector}`)),
-        h("div", { class: "lista" }, l.map((e) => linhaEntidade(e, { caminho: true })))]));
+      const l = rede.entidades.filter((e) => sectorLargo(e) === estadoProcura.sector);
+      res.replaceChildren(...nos(resultados(l, { cabecalho: `${estadoProcura.sector}: ${plural(l.length, "empresa", "empresas")}` })));
       return;
     }
     if (q) {
@@ -822,8 +753,7 @@ function vProcurar() {
       const idsLocais = new Set(locais.map((e) => e.id));
       const daIA = ia ? ia.alvos.filter((a) => porId(a.id) && !idsLocais.has(a.id)) : [];
       res.replaceChildren(...nos([
-        locais.length > 0 && [h("div", { class: "cab-lista" }, h("h2", {}, "Quem te leva lá"), h("span", {}, `${locais.length} resultado${locais.length === 1 ? "" : "s"}`)),
-          h("div", { class: "lista" }, locais.slice(0, 30).map((e) => linhaEntidade(e, { caminho: true })))],
+        locais.length > 0 && resultados(locais),
         locais.length === 0 && !ia && h("p", { class: "centro" }, "Nada com estas palavras."),
         ia && [
           h("h3", {}, "Sugestões da IA"),
@@ -837,53 +767,381 @@ function vProcurar() {
       ]));
       return;
     }
-    const { centro, circulo, itens } = vistaMapa();
-    const raiz = !estadoProcura.pilha.length;
-    const ultimas = recentes.ler();
-    const dups = raiz ? duplicados(rede.entidades, dupIgnorados.ler()) : [];
-    const total = itens.reduce((n, i) => n + (i.c ? i.c.membros.length : 1), 0);
-    const ordenados = [...itens].sort((a, b) => (b.c ? 1 : 0) - (a.c ? 1 : 0) || (a.c ? b.c.membros.length - a.c.membros.length
-      : nivelDe(a.v.e.id) - nivelDe(b.v.e.id) || a.v.e.nome.localeCompare(b.v.e.nome, "pt")));
+    // Sem pesquisa: duplicados por rever, resumo da rede, quem viste há pouco.
+    const pessoas = rede.entidades.filter((e) => e.tipo === "pessoa" && !e.e_eu);
+    const conta = (n) => pessoas.filter((p) => nivelDe(p.id) === n).length;
+    const dups = IX.duplicados(ignorados);
+    const vistosL = vistos.ler().map(porId).filter((e) => e && !e.e_eu);
+    const ultimos = rede.entidades.filter((e) => !e.e_eu)
+      .sort((a, b) => String(b.atualizado_em ?? b.criado_em).localeCompare(String(a.atualizado_em ?? a.criado_em))).slice(0, 6);
     res.replaceChildren(...nos([
-      raiz && ultimas.length > 0 && [h("h3", {}, "Pesquisas recentes"), h("div", { class: "chips" }, ultimas.map((x) =>
-        h("button", { class: "chip recente", onclick: () => { entrada.value = estadoProcura.q = x; desenhar(); } }, "↺ " + x)))],
       dups.length > 0 && h("div", { class: "aviso-dup" },
         h("div", { class: "corpo" }, h("b", {}, dups.length === 1 ? "1 possível duplicado" : `${dups.length} possíveis duplicados`),
-          h("span", {}, dups.slice(0, 4).map(([a, b]) => a.nome === b.nome ? a.nome + " (2×)" : a.nome + " / " + b.nome).join(" · "))),
-        h("button", { type: "button", onclick: () => folhaJuntarOuLigar(dups[0][0], dups[0][1], dups.slice(1)) }, "Rever")),
-      h("div", { class: "cab-lista" },
-        h("h2", {}, circulo ? circulo.nome : centro.e_eu ? "As tuas ligações" : "Ligações de " + primeiroNome(centro)),
-        circulo && estadoProcura.pilha.length === 1
-          ? h("button", { type: "button", class: "sec peq", onclick: () => { modoGrupo.definir(circulo.nome, "aberto"); voltarA(0); } }, "Abrir no mapa")
-          : centro && !centro.e_eu ? h("a", { class: "botao sec peq", href: "#ficha/" + centro.id }, "Abrir ficha") : h("span", {}, total)),
-      itens.length ? h("div", { class: "lista" }, ordenados.map((i) => i.c ? linhaCirculo(i.c) : linhaLigacao(i.v)))
-        : h("div", { class: "vazio" }, h("p", {}, "A rede ainda está vazia."), h("a", { class: "botao principal", href: "#captar" }, "Registar a primeira pessoa")),
+          h("span", {}, "ex.: " + dups.slice(0, 2).map(([a, b]) => a.nome === b.nome ? a.nome + " (2×)" : a.nome + " / " + b.nome).join(" · "))),
+        h("button", { type: "button", onclick: () => { location.hash = "duplicados"; } }, "Rever")),
+      pessoas.length > 0 && h("p", { class: "resumo" }, `${plural(pessoas.length, "pessoa", "pessoas")} · ${conta(1)} conheces · ${conta(2)} a 2 passos`),
+      vistosL.length > 0 ? bloco("Vistos há pouco", vistosL, (e) => linhaEntidade(e))
+        : ultimos.length > 0 && bloco("Últimos registos", ultimos, (e) => linhaEntidade(e)),
+      !pessoas.length && h("div", { class: "vazio" }, h("p", {}, "A rede ainda está vazia."), h("a", { class: "botao principal", href: "#captar" }, "Registar a primeira pessoa")),
     ]));
   }
-
-  function desenhar() {
-    const a = alvos();
-    desenharChips(); desenharTrilho();
-    desenharMapa(a ? new Set(a.map((e) => e.id)) : null);
-    desenharLista();
-  }
-  mapaArrastavel(mapa);
-  mostrar(h("div", { class: "procura-escura" }, form, chips, trilho, mapa, legenda), res);
+  mostrar(form, chips, res);
   desenhar();
-  redesenharProcurar = desenhar;
 }
-let redesenharProcurar = null;
-/** Volta a desenhar o ecrã atual (mapa ou ficha) depois de mudar a rede. */
+
+// ---------- mapa: os teus grupos como fatias, depois um grupo, depois uma pessoa ----------
+const CORES_GRUPO = ["#5b8def", "#9b6bd6", "#d6893b", "#16a36b", "#e2558f", "#c9a227", "#3aa6b9", "#b5654a", "#6d8f3a"];
+/** Grupos à volta de mim: cada pessoa que conheço aparece num só. */
+function gruposMapa() {
+  const { circulos: cs, soltos } = IX.circulos();
+  const l = cs.map((c) => ({ nome: c.nome, membros: c.membros }));
+  if (soltos.length) l.push({ nome: "Outros", membros: soltos, outros: true });
+  for (const [k, g] of l.entries()) {
+    g.pessoas = g.membros.filter((v) => v.e.tipo === "pessoa").map((v) => v.e);
+    g.orgs = g.membros.filter((v) => v.e.tipo !== "pessoa").map((v) => v.e);
+    g.n = g.pessoas.length || g.orgs.length;
+    g.passado = g.membros.filter((v) => v.tempo === "passado").length > g.membros.length / 2;
+    g.cor = g.outros ? "#7d8a99" : CORES_GRUPO[k % CORES_GRUPO.length];
+    g.rel = (g.membros.find((v) => v.e.tipo === "pessoa") ?? g.membros[0])?.rels[0] ?? "";
+  }
+  return l;
+}
+const porUtilidade = (a, b) => IX.contactos(b.id) - IX.contactos(a.id) || a.nome.localeCompare(b.nome, "pt");
+/** Nó do mapa: tocar (ou Enter) leva à ficha/grupo. */
+function noSvg(g, destino, rotulo) {
+  g.setAttribute("class", "no"); g.setAttribute("tabindex", "0"); g.setAttribute("role", "link"); g.setAttribute("aria-label", rotulo);
+  const ir = () => { location.hash = destino; };
+  g.addEventListener("click", ir);
+  g.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); ir(); } });
+  const t = svgEl("title"); t.textContent = rotulo; g.prepend(t);
+  return g;
+}
+const textoSvg = (x, y, txt, a = {}) => { const t = svgEl("text", { x, y, "text-anchor": "middle", ...a }); t.textContent = txt; return t; };
+function discoPessoa(e, x, y, cor, r = 17) {
+  const g = svgEl("g");
+  g.append(svgEl("circle", { cx: x, cy: y, r, fill: "#fff", stroke: cor, "stroke-width": 2.5 }),
+    textoSvg(x, y + 4, iniciaisNo(e), { "font-size": 11, "font-weight": 700, fill: "#2b3c52" }));
+  return g;
+}
+
+function vMapa() {
+  titulo("Mapa");
+  const gs = gruposMapa();
+  if (!gs.length) return mostrar(h("div", { class: "vazio" }, h("p", {}, "Ainda não há ninguém no mapa."), h("a", { class: "botao principal", href: "#captar" }, "Registar a primeira pessoa")));
+  const W = 400, H = 420, cx = W / 2, cy = H / 2, R1 = 66, R2 = 150;
+  const tot = gs.reduce((s, g) => s + Math.sqrt(g.n), 0);
+  const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, width: "100%", role: "group", "aria-label": "Os teus grupos" });
+  const arco = (r, a) => [cx + Math.cos(a) * r, cy + Math.sin(a) * r];
+  let a0 = -Math.PI / 2;
+  for (const g of gs) {
+    let da = (Math.sqrt(g.n) / tot) * Math.PI * 2; if (da > Math.PI * 2 - 0.02) da = Math.PI * 2 - 0.02;
+    const a1 = a0 + da, gap = gs.length > 1 ? 0.012 : 0;
+    const [x1, y1] = arco(R1, a0 + gap), [x2, y2] = arco(R2, a0 + gap), [x3, y3] = arco(R2, a1 - gap), [x4, y4] = arco(R1, a1 - gap);
+    const big = da > Math.PI ? 1 : 0, am = (a0 + a1) / 2;
+    const [lx, ly] = arco((R1 + R2) / 2 + 6, am);
+    const fatia = noSvg(svgEl("g"), "grupo/" + encodeURIComponent(g.nome), `${g.nome}, ${g.n}`);
+    fatia.append(svgEl("path", { d: `M${x1},${y1} L${x2},${y2} A${R2},${R2} 0 ${big} 1 ${x3},${y3} L${x4},${y4} A${R1},${R1} 0 ${big} 0 ${x1},${y1}Z`,
+      fill: g.cor, "fill-opacity": ".16", stroke: g.cor, "stroke-width": 1.5, "stroke-dasharray": g.passado ? "5 4" : "none" }));
+    if (da > 0.32) {
+      const nome = da > 0.5 ? (g.nome.length > 16 ? g.nome.slice(0, 15) + "…" : g.nome) : g.nome.split(" ")[0].slice(0, 10);
+      fatia.append(textoSvg(lx, ly - 4, nome, { "font-size": da > 0.5 ? 13.5 : 11.5, "font-weight": 700, fill: "#14202e" }),
+        textoSvg(lx, ly + 14, String(g.n), { "font-size": 13, fill: "#5d6b7a" }));
+    }
+    svg.append(fatia);
+    // As 3 pessoas que mais portas abrem, fora das fatias grandes.
+    if (da > 0.7) [...g.pessoas].sort(porUtilidade).slice(0, 3).forEach((p, i) => {
+      const [px, py] = arco(R2 + 26, a0 + da * (0.25 + i * 0.25));
+      svg.append(noSvg(discoPessoa(p, px, py, g.cor, 15), "ficha/" + p.id, p.nome));
+    });
+    a0 = a1;
+  }
+  svg.append(svgEl("circle", { cx, cy, r: 44, fill: "#14202e" }), textoSvg(cx, cy + 6, euNome, { "font-size": 17, "font-weight": 700, fill: "#fff" }));
+  const segundo = rede.entidades.filter((e) => e.tipo === "pessoa" && nivelDe(e.id) === 2).length;
+  mostrar(
+    h("p", { class: "dica" }, "Os teus grupos. Toca num grupo para o abrir, ou numa pessoa para ver as ligações dela."),
+    h("div", { class: "mapa" }, svg),
+    h("div", { class: "legenda" }, h("span", {}, "tamanho = n.º de pessoas"), h("span", {}, "– – antes"), h("span", {}, "bolinhas = quem te liga a mais gente")),
+    h("h3", {}, "Grupos"),
+    h("div", { class: "lista" }, gs.map((g) => h("a", { class: "linha-item", href: "#grupo/" + encodeURIComponent(g.nome) },
+      h("span", { class: "avatar contagem", style: `background:${g.cor}22;color:${g.cor}` }, g.n),
+      h("span", { class: "corpo" }, h("b", {}, g.nome), h("span", { class: "sub" }, (g.passado ? "antes · " : "") + g.rel)),
+      h("span", { class: "seta", "aria-hidden": "true" }, "›")))),
+    segundo > 0 && h("p", { class: "resumo" }, `+ ${plural(segundo, "pessoa", "pessoas")} a 2 passos: encontras pela pesquisa ou à volta de quem as conhece.`),
+  );
+}
+
+function vGrupo(nome) {
+  const g = gruposMapa().find((x) => x.nome === nome);
+  if (!g) { location.hash = "mapa"; return; }
+  titulo(g.nome, true);
+  const ordem = [...g.pessoas].sort(porUtilidade);
+  const top = ordem.slice(0, 24);
+  const W = 400, H = 330, cx = W / 2, cy = H / 2;
+  const pos = top.map((p, i) => {
+    const anel = i < 8 ? 0 : 1, nA = anel ? Math.min(16, top.length - 8) : Math.min(8, top.length), j = anel ? i - 8 : i;
+    const a = -Math.PI / 2 + (j + (anel ? 0.5 : 0)) * 2 * Math.PI / nA, r = anel ? 140 : 82;
+    return { p, x: cx + Math.cos(a) * r * 1.05, y: cy + Math.sin(a) * r * 0.95 };
+  });
+  const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H + 20}`, width: "100%", role: "group", "aria-label": "Quem te liga a mais gente em " + g.nome });
+  for (const { x, y } of pos) svg.append(svgEl("line", { x1: cx, y1: cy, x2: x, y2: y, stroke: g.cor, "stroke-opacity": ".35", "stroke-dasharray": g.passado ? "4 4" : "none" }));
+  for (const { p, x, y } of pos) {
+    const no = noSvg(discoPessoa(p, x, y, g.cor), "ficha/" + p.id, p.nome);
+    const partes = p.nome.split(/\s+/);
+    no.append(textoSvg(x, y + 31, partes.length > 1 ? `${partes[0]} ${partes.at(-1)[0]}.` : p.nome, { "font-size": 10.5, fill: "#14202e" }));
+    svg.append(no);
+  }
+  svg.append(svgEl("circle", { cx, cy, r: 30, fill: g.cor }), textoSvg(cx, cy + 5, String(g.n), { "font-size": 14, "font-weight": 700, fill: "#fff" }));
+  const linha = (p) => linhaPessoa(p, { motivo: [subEntidade(p), `liga-te a ${plural(IX.contactos(p.id), "pessoa", "pessoas")}`].join(" · ") });
+  const corpo = h("div");
+  const procura = h("input", { type: "search", placeholder: `Procurar entre ${plural(g.n, "pessoa", "pessoas")}`, autocomplete: "off", "aria-label": "Procurar no grupo" });
+  const desenhar = () => {
+    const t = termosUteis(procura.value);
+    if (!t.length) {
+      corpo.replaceChildren(...nos([
+        top.length > 0 && [h("p", { class: "dica" }, `No mapa: as ${top.length} pessoas que te ligam a mais gente.`), h("div", { class: "mapa" }, svg)],
+        bloco(`Todas (${ordem.length}) · ordenadas por utilidade`, ordem, linha, { mostrar: 12 }),
+        g.orgs.length > 0 && bloco("Empresas e grupos", g.orgs, (e) => linhaEmpresa(e)),
+      ]));
+      return;
+    }
+    const l = [...g.pessoas, ...g.orgs].filter((e) => t.every((x) => IX.texto(e.id).includes(x)));
+    corpo.replaceChildren(...nos([h("p", { class: "resumo" }, `${l.length} de ${g.n}`),
+      bloco(null, l, (e) => linhaEntidade(e), { mostrar: 30 }) ?? h("p", { class: "centro" }, "Ninguém.")]));
+  };
+  procura.addEventListener("input", desenhar);
+  mostrar(h("form", { class: "procura", role: "search", onsubmit: (ev) => { ev.preventDefault(); procura.blur(); } }, procura), corpo);
+  desenhar();
+}
+
+/** Mapa à volta de uma pessoa: só as ligações dela. Em cima onde está/esteve; à esquerda eu; em baixo pessoas. */
+function mapaPessoa(e) {
+  const viz = IX.vizinhos(e.id);
+  const orgs = viz.filter((v) => v.e.tipo !== "pessoa").sort((a, b) => (a.tempo === "passado") - (b.tempo === "passado")).slice(0, 5);
+  const eu = viz.find((v) => v.e.e_eu);
+  const gente = viz.filter((v) => v.e.tipo === "pessoa" && !v.e.e_eu).sort((a, b) => porUtilidade(a.e, b.e));
+  const MAXP = 12, mostradas = gente.slice(0, MAXP), resto = gente.length - mostradas.length;
+  if (!orgs.length && !gente.length && !eu) return null;
+  const W = 400, H = mostradas.length > 3 ? 380 : 290, cx = W / 2, cy = 175;
+  const pos = [];
+  orgs.forEach((v, i) => { const a = -Math.PI / 2 + (i - (orgs.length - 1) / 2) * 0.78; pos.push({ v, x: cx + Math.cos(a) * 140, y: cy + Math.sin(a) * 120 }); });
+  if (eu) pos.push({ v: eu, x: cx + Math.cos(Math.PI + 0.05) * 165, y: cy + Math.sin(Math.PI + 0.05) * 150 });
+  const n1 = Math.ceil(mostradas.length / 2);
+  mostradas.forEach((v, i) => {
+    const anel = i < n1 ? 0 : 1, k = anel ? i - n1 : i, n = anel ? mostradas.length - n1 : n1;
+    const a = Math.PI * (0.06 + 0.88 * (n === 1 ? 0.5 : (k + (anel ? 0.5 : 0)) / (n - (anel ? 0 : 1) || 1)));
+    const r = anel ? 172 : 108;
+    pos.push({ v, x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r * (anel ? 0.92 : 0.95) });
+  });
+  const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H + 30}`, width: "100%", role: "group", "aria-label": "Ligações de " + e.nome });
+  for (const { v, x, y } of pos) svg.append(svgEl("line", { x1: cx, y1: cy, x2: x, y2: y, stroke: "#b5bfca", "stroke-width": 1.3, "stroke-dasharray": v.tempo === "passado" ? "4 4" : "none" }));
+  for (const { v, x, y } of pos) {
+    const o = v.e, pass = v.tempo === "passado";
+    let g;
+    if (o.e_eu) {
+      g = svgEl("g");
+      g.append(svgEl("rect", { x: x - 30, y: y - 16, width: 60, height: 32, rx: 16, fill: "#14202e" }), textoSvg(x, y + 5, euNome, { "font-size": 13, "font-weight": 700, fill: "#fff" }));
+    } else if (o.tipo === "pessoa") {
+      g = discoPessoa(o, x, y, corNivel(o.id), 18);
+      g.append(textoSvg(x, y + 32, primeiroNome(o), { "font-size": 11, fill: "#14202e" }));
+    } else {
+      g = svgEl("g");
+      const empresa = o.tipo === "empresa", cor = empresa ? "var(--emp)" : "var(--ctx)";
+      g.append(empresa
+        ? svgEl("rect", { x: x - 17, y: y - 17, width: 34, height: 34, rx: 7, fill: "#fff", stroke: cor, "stroke-width": 2.5, "stroke-dasharray": pass ? "4 3" : "none" })
+        : svgEl("rect", { x: x - 15, y: y - 15, width: 30, height: 30, rx: 4, transform: `rotate(45 ${x} ${y})`, fill: "#fff", stroke: cor, "stroke-width": 2.5, "stroke-dasharray": pass ? "4 3" : "none" }),
+      textoSvg(x, y + 4, iniciaisNo(o), { "font-size": 10.5, "font-weight": 700, fill: empresa ? "#2b3c52" : "var(--ctx)" }),
+      textoSvg(x, y + 33, o.nome.length > 20 ? o.nome.slice(0, 19) + "…" : o.nome, { "font-size": 11, fill: "#14202e" }),
+      textoSvg(x, y + 46, v.rels[0] + (pass ? " (antes)" : ""), { "font-size": 9.5, fill: "#5d6b7a" }));
+    }
+    svg.append(noSvg(g, o.e_eu ? "mapa" : "ficha/" + o.id, o.e_eu ? euNome : `${o.nome}: ${v.rels.join(", ")}`));
+  }
+  svg.append(svgEl("circle", { cx, cy, r: 34, fill: "#fff", stroke: corNivel(e.id), "stroke-width": 4 }),
+    textoSvg(cx, cy + 6, iniciaisNo(e), { "font-size": 16, "font-weight": 700, fill: "#14202e" }));
+  if (resto > 0) svg.append(textoSvg(cx, H + 22, `+ ${plural(resto, "pessoa", "pessoas")} na lista abaixo`, { "font-size": 13, fill: "#2563c9", "font-weight": 600 }));
+  return [h("div", { class: "mapa" }, svg),
+    h("div", { class: "legenda" }, h("span", {}, h("i", { class: "n1" }), "conheces"), h("span", {}, h("i", { class: "n2" }), "2.º"), h("span", {}, h("i", { class: "n3" }), "3.º"),
+      h("span", {}, h("i", { class: "q" }), "empresa"), h("span", {}, h("i", { class: "l" }), "grupo / local"), h("span", {}, "– – antes"))];
+}
+
+// ---------- ficha (pessoa, empresa/grupo, ou o meu perfil) ----------
+function vFicha(id) {
+  const e = porId(id);
+  if (!e) { location.hash = "procurar"; return; }
+  if (!e.e_eu) vistos.juntar(id);
+  titulo(e.e_eu ? "O meu perfil" : nomeTipo[e.tipo] ?? "Ficha", true);
+  const factos = rede.factos.filter((f) => f.entidade_id === id);
+  const rels = ligacoesDe(id);
+  const minhas = e.e_eu ? [] : comigo(id);
+  const outras = rels.filter((r) => !minhas.includes(r));
+  const ordemTempo = { atual: 0, futuro: 1, passado: 2 };
+  const tipoOutro = (r) => outroLado(r, id)?.tipo === "pessoa" ? 1 : 0;
+  outras.sort((a, b) => tipoOutro(a) - tipoOutro(b) || ordemTempo[a.tempo] - ordemTempo[b.tempo] || (PESO[b.forca] - PESO[a.forca])
+    || IX.contactos(outroLado(b, id)?.id) - IX.contactos(outroLado(a, id)?.id));
+
+  const linhaRel = (r) => {
+    const o = porId(r.origem_id), d = porId(r.destino_id);
+    const n = (x) => ({ id: x.id === id || x.e_eu ? null : x.id, nome: x.id === id ? (e.e_eu ? euNome : primeiroNome(e)) : nomeCurto(x) });
+    return h("div", { class: "linha-item rel" + (r.tempo === "passado" ? " passado" : "") },
+      h("span", { class: "corpo" }, fraseRelacao(n(o), r.tipo, n(d), { ligar: true }),
+        metaRelacao(r) && h("span", { class: "sub" }, metaRelacao(r))),
+      h("button", { class: "icone editar", "aria-label": "Editar ligação", onclick: () => editarRelacaoGravada(r, () => vFicha(id)) }, "✎"));
+  };
+
+  const novaNota = h("input", { placeholder: "Nova nota", enterkeyhint: "done", "aria-label": "Nova nota" });
+  const gravarNota = async () => {
+    const texto = novaNota.value.trim();
+    if (!texto) return;
+    const { error } = await sb.from("factos").insert({ entidade_id: id, texto });
+    if (error) return aviso("Erro: " + error.message, true);
+    await carregarRede(); aviso("Nota guardada"); vFicha(id);
+  };
+  novaNota.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); gravarNota(); } });
+  const secNotas = h("section", {},
+    h("h3", {}, "Notas"),
+    (factos.length > 0 || e.notas) && h("ul", { class: "notas" },
+      e.notas && h("li", {}, h("span", { class: "texto-nota" }, e.notas)),
+      factos.map((f) => h("li", {}, h("span", { class: "texto-nota" }, f.texto),
+        h("button", { class: "icone", "aria-label": "Apagar nota", onclick: async () => {
+          await sb.from("factos").delete().eq("id", f.id); await carregarRede(); aviso("Nota apagada"); vFicha(id);
+        } }, "✕")))),
+    h("div", { class: "linha" }, novaNota, h("button", { class: "sec fixo", onclick: gravarNota }, "Guardar")));
+
+  const cabeca = h("div", { class: "cabeca" }, avatar(e),
+    h("div", {}, h("h2", {}, e.e_eu ? euNome : e.nome, e.sem_nome && h("span", { class: "etiqueta" }, "sem nome"), !e.e_eu && grau(e.id)),
+      [e.descricao, e.sector].filter(Boolean).length > 0 && h("p", { class: "sub" }, [e.descricao, e.sector].filter(Boolean).join(" · "))));
+  const acoes = h("div", { class: "acoes-ficha" },
+    h("button", { class: "sec", onclick: () => { sessionStorage.setItem("rascunho", (e.e_eu ? "Eu " : e.nome + " ")); location.hash = "captar"; } },
+      "＋ Registar sobre " + (e.e_eu ? "mim" : primeiroNome(e))),
+    !e.e_eu && h("button", { class: "sec", onclick: () => escolherParaJuntar(e) }, "Juntar com…"),
+    h("button", { class: "sec", onclick: () => editarEntidadeGravada(e) }, "Editar"));
+
+  /** Como chego lá: ligação direta, ou a quem pedir + caminho + outras pessoas que conheço ligadas a ela. */
+  const comoChegar = () => {
+    if (minhas.length) return h("section", {}, h("h3", {}, "Como chegas lá"), h("div", { class: "lista" }, minhas.map(linhaRel)));
+    if (!Number.isFinite(nivelDe(id))) return h("section", {}, h("h3", {}, "Como chegas lá"),
+      h("p", { class: "pequeno" }, "Sem caminho até ti. Regista como a conheces ou quem a conhece."));
+    const pedir = IX.aQuemPedir(id);
+    const outrasPontes = IX.pontes(id).map((v) => v.e).filter((p) => p.id !== pedir?.id).slice(0, 4);
+    return h("section", {}, h("h3", {}, "Como chegas lá"),
+      h("div", { class: "cartao caminho-cartao" },
+        pedir ? h("p", { class: "pedir" }, "Pede a ", h("a", { href: "#ficha/" + pedir.id }, pedir.nome)) : h("p", { class: "pedir" }, viaDe(id)),
+        linhaCaminho(id),
+        outrasPontes.length > 0 && h("p", { class: "pequeno" }, "Também a conhecem: ",
+          outrasPontes.map((p, i) => [i > 0 && ", ", h("a", { href: "#ficha/" + p.id }, p.nome)]))));
+  };
+
+  if (e.e_eu) {
+    const orgs = outras.filter((r) => outroLado(r, id)?.tipo !== "pessoa");
+    const pessoas = outras.filter((r) => outroLado(r, id)?.tipo === "pessoa");
+    return mostrar(cabeca, acoes, secNotas,
+      h("section", {}, h("h3", {}, "As minhas ligações"),
+        h("p", { class: "pequeno" }, `${plural(orgs.length, "empresa ou grupo", "empresas e grupos")} · ${plural(pessoas.length, "pessoa", "pessoas")}. `,
+          h("a", { href: "#mapa" }, "Ver no mapa")),
+        bloco(null, orgs, linhaRel, { mostrar: 8 }), h("div", { style: "height:10px" }), bloco(null, pessoas, linhaRel, { mostrar: 8 })));
+  }
+
+  if (e.tipo !== "pessoa") {
+    // Empresa / grupo / local: resumo, melhor entrada, quem está lá agora e quem esteve.
+    const viz = IX.vizinhos(id);
+    const gente = viz.filter((v) => v.e.tipo === "pessoa" && !v.e.e_eu);
+    const ordenar = (l) => l.map((v) => v.e).sort((a, b) => nivelDe(a.id) - nivelDe(b.id) || a.nome.localeCompare(b.nome, "pt"));
+    const agora = ordenar(gente.filter((v) => v.tempo !== "passado")), antes = ordenar(gente.filter((v) => v.tempo === "passado"));
+    const relDe = new Map(gente.map((v) => [v.e.id, v.rels.join(", ")]));
+    const entrada = agora[0] ?? antes[0];
+    const orgsLig = outras.filter((r) => outroLado(r, id)?.tipo !== "pessoa" && !outroLado(r, id)?.e_eu);
+    const corpo = h("div");
+    const procura = gente.length <= 6 ? null : h("input", { type: "search", placeholder: "Procurar aqui dentro", autocomplete: "off", "aria-label": "Procurar nesta " + (nomeTipo[e.tipo] ?? "").toLowerCase() });
+    const linha = (p) => linhaPessoa(p, { motivo: [relDe.get(p.id), p.descricao].filter(Boolean).join(" · ") });
+    const desenhar = () => {
+      const t = procura ? termosUteis(procura.value) : [];
+      const filtra = (l) => t.length ? l.filter((p) => t.every((x) => IX.texto(p.id).includes(x))) : l;
+      const a = filtra(agora), b = filtra(antes);
+      corpo.replaceChildren(...nos([
+        bloco(`Estão lá agora (${a.length})`, a, linha),
+        bloco(`Estiveram lá (${b.length})`, b, linha),
+        t.length > 0 && !a.length && !b.length && h("p", { class: "centro" }, "Ninguém."),
+      ]));
+    };
+    procura?.addEventListener("input", desenhar);
+    mostrar(cabeca,
+      h("div", { class: "cartao resumo-org" },
+        h("b", {}, plural(gente.length, "pessoa ligada", "pessoas ligadas")),
+        h("span", { class: "sub" }, `${agora.length} ${agora.length === 1 ? "está" : "estão"} lá agora · ${antes.length} ${antes.length === 1 ? "esteve" : "estiveram"}`),
+        minhas.length ? h("span", { class: "via direto" }, "Tu: ", minhas.map((r) => r.tipo + (r.tempo === "passado" ? " (antes)" : "")).join(", "))
+          : entrada && (nivelDe(entrada.id) === 1 ? h("span", { class: "via direto" }, "Melhor entrada: conheces ", h("b", {}, entrada.nome))
+            : IX.aQuemPedir(entrada.id) ? h("span", { class: "via" }, "Melhor entrada: pede a ", h("b", {}, IX.aQuemPedir(entrada.id).nome)) : viaDe(id))),
+      acoes,
+      procura && h("form", { class: "procura", role: "search", onsubmit: (ev) => { ev.preventDefault(); procura.blur(); } }, procura),
+      corpo,
+      orgsLig.length > 0 && h("section", {}, h("h3", {}, "Outras ligações"), h("div", { class: "lista" }, orgsLig.map(linhaRel))),
+      secNotas);
+    desenhar();
+    return;
+  }
+
+  // Pessoa
+  const pessoasLig = outras.filter((r) => outroLado(r, id)?.tipo === "pessoa");
+  const orgsLig = outras.filter((r) => outroLado(r, id)?.tipo !== "pessoa");
+  mostrar(cabeca, mapaPessoa(e), comoChegar(), acoes, secNotas,
+    outras.length > 0 && h("section", {}, h("h3", {}, `Ligações (${outras.length})`),
+      orgsLig.length > 0 && h("div", { class: "lista" }, orgsLig.map(linhaRel)),
+      orgsLig.length > 0 && pessoasLig.length > 0 && h("div", { style: "height:10px" }),
+      bloco(null, pessoasLig, linhaRel, { mostrar: 8 })));
+}
+
+// ---------- duplicados: rever um par de cada vez ----------
+let ignorados = new Set();
+const duplicadosDepois = [];
+let revistos = 0;
+async function marcarDiferentes(a, b) {
+  const par = chavePar(a, b);
+  ignorados = new Set([...ignorados, par]);
+  const { error } = await sb.from("duplicados_ignorados").insert({ par });
+  if (error) localStorage.setItem("dup-ignorados", JSON.stringify([...ignorados])); // tabela ainda não existe: fica neste aparelho
+}
+function porqueParecidos(a, b) {
+  if (chaveNome(a.nome) === chaveNome(b.nome)) return "Mesmo nome.";
+  const orgsA = new Set(IX.vizinhos(a.id).filter((v) => v.e.tipo !== "pessoa").map((v) => v.e.id));
+  const comum = IX.vizinhos(b.id).find((v) => orgsA.has(v.e.id));
+  return "Um nome contém o outro" + (comum ? `; os dois ligados a ${comum.e.nome}.` : ".");
+}
+function vDuplicados() {
+  titulo("Duplicados", true);
+  const ordem = (p) => duplicadosDepois.indexOf(chavePar(...p));
+  const pares = [...IX.duplicados(ignorados)].sort((x, y) => ordem(x) - ordem(y));
+  if (!pares.length) {
+    return mostrar(h("div", { class: "vazio" }, h("p", {}, revistos ? "Tudo revisto ✓" : "Sem duplicados por rever ✓"), h("a", { class: "botao sec", href: "#procurar" }, "Voltar a Procurar")));
+  }
+  const [a, b] = pares[0];
+  titulo(`Duplicado? ${revistos + 1} de ${revistos + pares.length}`, true);
+  const lado = (x) => h("div", { class: "lado" }, avatar(x), h("b", {}, x.nome), h("span", { class: "sub" }, subEntidade(x)),
+    h("ul", {}, IX.vizinhos(x.id).slice(0, 4).map((v) => h("li", {}, v.rels[0], " ", nomeCurto(v.e)))),
+    h("a", { class: "pequeno", href: "#ficha/" + x.id }, "Ver ficha"));
+  const proximo = () => { revistos++; vDuplicados(); };
+  const ePessoa = a.tipo === "pessoa";
+  mostrar(
+    h("div", { class: "progresso", role: "progressbar", "aria-valuenow": revistos, "aria-valuemax": revistos + pares.length },
+      h("div", { style: `width:${(revistos / (revistos + pares.length)) * 100}%` })),
+    h("div", { class: "dup-par" }, lado(a), lado(b)),
+    h("p", { class: "porque" }, "Porquê: " + porqueParecidos(a, b)),
+    h("div", { class: "botoes" },
+      h("button", { class: "principal largo", onclick: () => { juntarComDesfazer(a, b); proximo(); } }, ePessoa ? "São a mesma pessoa · juntar" : "São a mesma · juntar"),
+      h("button", { class: "sec largo", onclick: async () => { await marcarDiferentes(a, b); aviso("Marcados como diferentes"); proximo(); } }, ePessoa ? "São pessoas diferentes" : "São diferentes"),
+      h("button", { class: "texto largo", onclick: () => { duplicadosDepois.push(chavePar(a, b)); vDuplicados(); } }, "Decidir depois")),
+    h("p", { class: "pequeno" }, "“Diferentes” fica guardado: não volta a perguntar, em nenhum aparelho."));
+}
+
+/** Volta a desenhar o ecrã atual depois de mudar a rede (ou salta para a entrada que ficou). */
 function redesenharAtual(sai, fica) {
   if (sai && location.hash.includes(sai)) { location.hash = location.hash.replace(sai, fica); return; }
-  if (redesenharProcurar) redesenharProcurar(); else if (location.hash.startsWith("#ficha/")) router();
+  router();
 }
 
 /** Ficha → "Juntar com…": procura a outra entrada pelo nome (sugere as parecidas). */
 function escolherParaJuntar(e) {
-  const procura = h("input", { type: "search", placeholder: "Nome da outra entrada", autocomplete: "off", enterkeyhint: "search" });
+  const procura = h("input", { type: "search", placeholder: "Nome da outra entrada", autocomplete: "off", enterkeyhint: "search", "aria-label": "Nome da outra entrada" });
   const lista = h("div", { class: "lista" });
-  const sugeridas = duplicados(rede.entidades).filter((p) => p.some((x) => x.id === e.id)).map((p) => p.find((x) => x.id !== e.id));
+  const sugeridas = IX.duplicados().filter((p) => p.some((x) => x.id === e.id)).map((p) => p.find((x) => x.id !== e.id));
   const desenhar = () => {
     const q = procura.value.trim();
     const l = (q ? procurarLocal(q) : sugeridas).filter((x) => x.id !== e.id && !x.e_eu).slice(0, 8);
@@ -899,111 +1157,6 @@ function escolherParaJuntar(e) {
   setTimeout(() => procura.focus(), 50);
 }
 
-// ---------- juntar duplicados / criar ligação (arrastar um nó para cima de outro) ----------
-/** Zoom com dois dedos (e arrastar o mapa quando está ampliado). Guarda o zoom enquanto a vista é a mesma. */
-let zoomGuardado = { chave: null, s: 1, tx: 0, ty: 0 };
-let pararZoom = null;
-function zoomMapa(mapa, plano, repor, encaixe, chave) {
-  pararZoom?.abort(); pararZoom = new AbortController();
-  const signal = pararZoom.signal;
-  let z = zoomGuardado.chave === chave ? zoomGuardado : { chave, s: encaixe, tx: 0, ty: 0 };
-  const W = mapa.clientWidth, H = mapa.clientHeight, PW = plano.offsetWidth, PH = plano.offsetHeight;
-  const limitar = () => {
-    z.s = Math.max(encaixe, Math.min(1.8, z.s));
-    z.tx = Math.min(0, Math.max(W - PW * z.s, z.tx)); z.ty = Math.min(0, Math.max(H - PH * z.s, z.ty));
-    if (PW * z.s < W) z.tx = (W - PW * z.s) / 2;
-    if (PH * z.s < H) z.ty = (H - PH * z.s) / 2;
-  };
-  const aplicar = () => {
-    limitar();
-    plano.style.transform = `translate(${z.tx}px,${z.ty}px) scale(${z.s})`;
-    const ampliado = z.s > encaixe * 1.05;
-    mapa.classList.toggle("ampliado", ampliado);
-    mapa.classList.toggle("perto", z.s >= 0.8);
-    repor.hidden = !ampliado;
-    mapa.dataset.escala = z.s;
-    zoomGuardado = z;
-  };
-  aplicar();
-  repor.onclick = () => { z = { chave, s: encaixe, tx: 0, ty: 0 }; aplicar(); };
-  const dedos = new Map();
-  let inicio = null;
-  const local = (e) => { const b = mapa.getBoundingClientRect(); return { x: e.clientX - b.left, y: e.clientY - b.top }; };
-  mapa.addEventListener("pointerdown", (e) => {
-    dedos.set(e.pointerId, local(e));
-    if (dedos.size === 2) {
-      const [a, b] = [...dedos.values()];
-      inicio = { d: Math.hypot(a.x - b.x, a.y - b.y), m: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, ...z };
-    } else if (dedos.size === 1) inicio = { p: local(e), ...z, moveu: false };
-  }, { signal });
-  window.addEventListener("pointermove", (e) => {
-    if (!dedos.has(e.pointerId) || mapa.classList.contains("modo-arrastar")) return;
-    dedos.set(e.pointerId, local(e));
-    if (dedos.size === 2 && inicio?.d) {
-      const [a, b] = [...dedos.values()];
-      const d = Math.hypot(a.x - b.x, a.y - b.y), m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
-      const s = Math.max(encaixe, Math.min(1.8, inicio.s * d / inicio.d));
-      z = { chave, s, tx: m.x - (inicio.m.x - inicio.tx) * s / inicio.s, ty: m.y - (inicio.m.y - inicio.ty) * s / inicio.s };
-      aplicar();
-    } else if (dedos.size === 1 && inicio?.p && mapa.classList.contains("ampliado")) {
-      const p = local(e);
-      if (Math.hypot(p.x - inicio.p.x, p.y - inicio.p.y) > 8) inicio.moveu = true;
-      if (inicio.moveu) { z = { ...z, tx: inicio.tx + p.x - inicio.p.x, ty: inicio.ty + p.y - inicio.p.y }; aplicar(); }
-    }
-  }, { signal });
-  const largar = (e) => {
-    if (inicio?.moveu || dedos.size === 2) { mapa.dataset.panou = "1"; setTimeout(() => delete mapa.dataset.panou, 60); }
-    dedos.delete(e.pointerId); if (!dedos.size) inicio = null;
-  };
-  window.addEventListener("pointerup", largar, { signal }); window.addEventListener("pointercancel", largar, { signal });
-  mapa.addEventListener("click", (e) => { if (mapa.dataset.panou) { e.stopPropagation(); e.preventDefault(); } }, { capture: true, signal });
-}
-
-let pararArrastar = null;
-function mapaArrastavel(mapa) {
-  pararArrastar?.abort(); pararArrastar = new AbortController();
-  const { signal } = pararArrastar;
-  const addEventListener = (tipo, fn, opts = {}) => window.addEventListener(tipo, fn, { ...opts, signal });
-  let arr = null;
-  mapa.addEventListener("contextmenu", (ev) => ev.preventDefault());
-  mapa.addEventListener("pointerdown", (ev) => {
-    const no = ev.target.closest(".no[data-id]"); if (!no || no.classList.contains("eu") || !ev.isPrimary) return;
-    const inicio = { x: ev.clientX, y: ev.clientY };
-    const tempo = setTimeout(() => {
-      arr = { no, x0: parseFloat(no.style.left), y0: parseFloat(no.style.top), inicio, alvo: null };
-      no.classList.add("a-arrastar"); mapa.classList.add("modo-arrastar"); navigator.vibrate?.(25);
-    }, 380);
-    const fim = () => { clearTimeout(tempo); window.removeEventListener("pointermove", mexeu); window.removeEventListener("pointerup", fim);
-      window.removeEventListener("pointercancel", fim); window.removeEventListener("pointerdown", outroDedo); };
-    const mexeu = (e) => { if (!arr && (!e.isPrimary || Math.hypot(e.clientX - inicio.x, e.clientY - inicio.y) > 8)) fim(); };
-    const outroDedo = (e) => { if (e.pointerId !== ev.pointerId && !arr) fim(); }; // dois dedos = zoom, não arrastar
-    window.addEventListener("pointerdown", outroDedo);
-    window.addEventListener("pointermove", mexeu); window.addEventListener("pointerup", fim); window.addEventListener("pointercancel", fim);
-  });
-  mapa.addEventListener("touchmove", (ev) => { if (arr) ev.preventDefault(); }, { passive: false });
-  addEventListener("pointermove", (ev) => {
-    if (!arr || !mapa.isConnected) return;
-    const s = parseFloat(mapa.dataset.escala) || 1;
-    arr.no.style.left = arr.x0 + (ev.clientX - arr.inicio.x) / s + "px"; arr.no.style.top = arr.y0 + (ev.clientY - arr.inicio.y) / s + "px";
-    arr.no.style.pointerEvents = "none";
-    const sob = document.elementFromPoint(ev.clientX, ev.clientY)?.closest("[data-id]");
-    mapa.querySelectorAll(".alvo").forEach((x) => x.classList.remove("alvo"));
-    arr.alvo = sob && mapa.contains(sob) && sob.dataset.id !== arr.no.dataset.id ? sob : null;
-    arr.alvo?.classList.add("alvo");
-  });
-  const largar = () => {
-    if (!arr) return;
-    const { no, alvo, x0, y0 } = arr; arr = null;
-    mapa.classList.remove("modo-arrastar"); no.classList.remove("a-arrastar"); no.style.pointerEvents = "";
-    mapa.querySelectorAll(".alvo").forEach((x) => x.classList.remove("alvo"));
-    no.dataset.arrastou = "1"; setTimeout(() => delete no.dataset.arrastou, 60);
-    no.style.left = x0 + "px"; no.style.top = y0 + "px";
-    if (alvo) folhaJuntarOuLigar(porId(no.dataset.id), porId(alvo.dataset.id));
-  };
-  addEventListener("pointerup", largar); addEventListener("pointercancel", largar);
-  mapa.addEventListener("click", (ev) => { if (ev.target.closest("[data-arrastou]")) { ev.stopPropagation(); ev.preventDefault(); } }, true);
-}
-
 const TIPOS_LIGACAO = {
   pessoas: ["conhece", "amigo de", "família de", "trabalha com", "sócio de"],
   pessoaOrg: ["trabalha em", "dono de", "trabalhou em", "cliente de", "membro de"],
@@ -1011,9 +1164,10 @@ const TIPOS_LIGACAO = {
 };
 function contextoCurto(e) {
   if (e.e_eu) return "";
-  return vizinhos(rede, e.id).filter((v) => !v.e.e_eu).slice(0, 2).map((v) => v.rels[0] + " " + nomeCurto(v.e)).join(" · ") || e.descricao || nomeTipo[e.tipo];
+  return IX.vizinhos(e.id).filter((v) => !v.e.e_eu).slice(0, 2).map((v) => v.rels[0] + " " + nomeCurto(v.e)).join(" · ") || e.descricao || nomeTipo[e.tipo];
 }
-function folhaJuntarOuLigar(a, b, seguintes = []) {
+/** A única forma de juntar duas entradas (ou de as ligar), venha de onde vier. */
+function folhaJuntarOuLigar(a, b) {
   if (!a || !b) return;
   const f = folha("O que são um para o outro?");
   const mini = (e) => h("div", { class: "mini-ficha" }, avatar(e), h("b", {}, nomeCurto(e)), h("span", {}, contextoCurto(e)));
@@ -1032,146 +1186,56 @@ function folhaJuntarOuLigar(a, b, seguintes = []) {
       f.fechar(); await carregarRede(); redesenharAtual(); aviso(`Ligação criada: ${nomeCurto(o)} ${tipo} ${nomeCurto(d)}`);
     } }, "Guardar ligação"));
   const mesma = a.tipo === b.tipo && !a.e_eu && !b.e_eu;
-  const opcao = (ic, titulo, sub, onclick) => h("button", { type: "button", class: "opcao", onclick }, h("span", { class: "ico" }, ic),
-    h("span", { class: "corpo" }, h("b", {}, titulo), h("span", { class: "sub" }, sub)));
+  const opcao = (ic, tituloO, sub, onclick) => h("button", { type: "button", class: "opcao", onclick }, h("span", { class: "ico" }, ic),
+    h("span", { class: "corpo" }, h("b", {}, tituloO), h("span", { class: "sub" }, sub)));
   junta(f.caixa,
     h("div", { class: "par" }, mini(a), h("span", { class: "elo" }, "⟷"), mini(b)),
     mesma && opcao("⧉", { pessoa: "São a mesma pessoa", empresa: "São a mesma empresa", grupo: "São o mesmo grupo", local: "São o mesmo local" }[a.tipo],
-      "Junta as duas numa só, com todas as ligações e notas.", () => { f.fechar(); juntarComDesfazer(a, b, seguintes); }),
+      "Junta as duas numa só, com todas as ligações e notas. Dá para desfazer.", () => { f.fechar(); juntarComDesfazer(a, b); }),
     opcao("↔", "Criar ligação entre eles", "Escolhe o tipo de ligação.", (ev) => { formLigar.hidden = false; ev.currentTarget.hidden = true; }),
     formLigar,
-    seguintes.length > 0 || duplicados([a, b]).length > 0
-      ? h("button", { class: "texto largo", onclick: () => { dupIgnorados.juntar(chavePar(a, b)); f.fechar(); redesenharAtual();
-          if (seguintes.length) folhaJuntarOuLigar(seguintes[0][0], seguintes[0][1], seguintes.slice(1)); } }, seguintes.length ? "Não são · ver o próximo" : "Não são a mesma")
-      : null);
+    mesma && IX.duplicados([]).some((p) => chavePar(...p) === chavePar(a, b)) && !ignorados.has(chavePar(a, b))
+      && h("button", { class: "texto largo", onclick: async () => { f.fechar(); await marcarDiferentes(a, b); aviso("Marcados como diferentes"); redesenharAtual(); } }, "Não são a mesma"));
 }
 
 /** Junta logo no ecrã; só grava passados uns segundos, para dar para desfazer. */
-function juntarComDesfazer(a, b, seguintes = []) {
-  const grauDe = (x) => rede.relacoes.filter((r) => r.origem_id === x.id || r.destino_id === x.id).length;
+function juntarComDesfazer(a, b) {
+  const grauDe = (x) => ligacoesDe(x.id).length;
   const [fica, sai] = grauDe(a) >= grauDe(b) ? [a, b] : [b, a];
   // "Tecelagem Sol" e "Tecelagem Sol Lda": fica o nome mais curto.
   const nome = chaveNome(fica.nome) === chaveNome(sai.nome) && sai.nome.length < fica.nome.length ? sai.nome : fica.nome;
   const antes = structuredClone(rede);
+  const nomeAntes = fica.nome;
   for (const r of rede.relacoes) { if (r.origem_id === sai.id) r.origem_id = fica.id; if (r.destino_id === sai.id) r.destino_id = fica.id; }
   rede.relacoes = rede.relacoes.filter((r) => r.origem_id !== r.destino_id);
   for (const x of rede.factos) if (x.entidade_id === sai.id) x.entidade_id = fica.id;
   rede.entidades = rede.entidades.filter((e) => e.id !== sai.id);
   fica.nome = nome;
-  NIVEL = niveis(rede.relacoes, euId);
-  redesenharAtual(sai.id, fica.id);
+  reindexar();
+  if (!location.hash.startsWith("#duplicados")) redesenharAtual(sai.id, fica.id);
   let gravado = false;
   const gravar = async () => {
     if (gravado) return; gravado = true;
     removeEventListener("pagehide", gravar);
     const { error } = await sb.rpc("fundir_entidades", { manter: fica.id, remover: sai.id });
-    if (!error && nome !== antes.entidades.find((e) => e.id === fica.id)?.nome) await sb.from("entidades").update({ nome }).eq("id", fica.id);
-    if (error) aviso("Erro a juntar: " + error.message, true);
-    await carregarRede(); if (!document.querySelector(".folha-fundo")) redesenharAtual();
+    if (!error && nome !== nomeAntes) await sb.from("entidades").update({ nome }).eq("id", fica.id);
+    if (error) { aviso("Erro a juntar: " + error.message, true); await carregarRede(); redesenharAtual(); return; }
+    await carregarRede(); // o ecrã já mostra o resultado; só sincroniza
   };
   addEventListener("pagehide", gravar);
   const t = setTimeout(gravar, 5000);
   avisoComAcao("Juntado em " + nome, "Desfazer", () => {
     if (gravado) return; gravado = true; clearTimeout(t); removeEventListener("pagehide", gravar);
-    rede = antes; NIVEL = niveis(rede.relacoes, euId); redesenharAtual();
+    rede = antes; reindexar();
+    if (location.hash.startsWith("#duplicados")) revistos = Math.max(0, revistos - 1);
+    redesenharAtual();
   });
-  if (seguintes.length) setTimeout(() => folhaJuntarOuLigar(seguintes[0][0], seguintes[0][1], seguintes.slice(1)), 700);
 }
 function avisoComAcao(msg, rotulo, acao) {
   const a = document.getElementById("aviso");
   a.replaceChildren(h("span", {}, msg), h("button", { type: "button", onclick: () => { a.hidden = true; acao(); } }, rotulo));
   a.className = "com-acao"; a.hidden = false;
   clearTimeout(avisoT); avisoT = setTimeout(() => (a.hidden = true), 5000);
-}
-
-// ---------- ficha ----------
-function vFicha(id) {
-  const e = porId(id);
-  if (!e) { location.hash = "procurar"; return; }
-  titulo(e.e_eu ? "O meu perfil" : nomeTipo[e.tipo] ?? "Ficha", true);
-  const factos = rede.factos.filter((f) => f.entidade_id === id);
-  const rels = ligacoesDe(id);
-  const comigo = e.e_eu ? [] : rels.filter((r) => r.origem_id === euId || r.destino_id === euId);
-  const outras = rels.filter((r) => !comigo.includes(r));
-  const ordemTempo = { atual: 0, futuro: 1, passado: 2 };
-  outras.sort((a, b) => ordemTempo[a.tempo] - ordemTempo[b.tempo] || (PESO[b.forca] - PESO[a.forca]));
-
-  const linhaRel = (r) => {
-    const o = porId(r.origem_id), d = porId(r.destino_id);
-    const n = (x) => ({ id: x.id === id ? null : x.id, nome: x.id === id ? (e.e_eu ? euNome : primeiroNome(e)) : nomeCurto(x) });
-    return h("div", { class: "linha-item rel" + (r.tempo === "passado" ? " passado" : "") },
-      h("span", { class: "corpo" }, fraseRelacao(n(o), r.tipo, n(d), { ligar: true }),
-        metaRelacao(r) && h("span", { class: "sub" }, metaRelacao(r))),
-      h("button", { class: "icone editar", "aria-label": "Editar ligação", onclick: () => editarRelacaoGravada(r, () => vFicha(id)) }, "✎"));
-  };
-
-  const novaNota = h("input", { placeholder: "Nova nota", enterkeyhint: "done" });
-  const gravarNota = async () => {
-    const texto = novaNota.value.trim();
-    if (!texto) return;
-    const { error } = await sb.from("factos").insert({ entidade_id: id, texto });
-    if (error) return aviso("Erro: " + error.message, true);
-    await carregarRede(); aviso("Nota guardada"); vFicha(id);
-  };
-  novaNota.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); gravarNota(); } });
-
-  const caminhos = e.e_eu || comigo.length ? [] : caminhosUteis(id);
-
-  mostrar(
-    h("div", { class: "cabeca" }, avatar(e),
-      h("div", {}, h("h2", {}, e.e_eu ? euNome : e.nome, e.sem_nome && h("span", { class: "etiqueta" }, "sem nome"), !e.e_eu && grau(e.id)),
-        [e.descricao, e.sector].filter(Boolean).length > 0 && h("p", { class: "sub" }, [e.descricao, e.sector].filter(Boolean).join(" · ")))),
-    h("div", { class: "acoes-ficha" },
-      h("button", { class: "sec", onclick: () => {
-        sessionStorage.setItem("rascunho", (e.e_eu ? "Eu " : e.nome + " ")); location.hash = "captar";
-      } }, "＋ Registar sobre " + (e.e_eu ? "mim" : primeiroNome(e))),
-      !e.e_eu && h("button", { class: "sec", onclick: () => escolherParaJuntar(e) }, "Juntar com…"),
-      h("button", { class: "sec", onclick: () => editarEntidadeGravada(e) }, "Editar")),
-
-    !e.e_eu && h("section", {},
-      h("h3", {}, "Como chegas lá"),
-      comigo.length ? h("div", { class: "lista" }, comigo.map(linhaRel))
-        : caminhos.length ? [cartaoCaminho(caminhos[0]), caminhos.length > 1 && h("details", { class: "mais-caminhos" },
-            h("summary", {}, `Outros caminhos (${caminhos.length - 1})`), caminhos.slice(1).map(cartaoCaminho))]
-        : h("p", { class: "pequeno" }, "Ainda sem ligação a ti. Regista como o conheces ou quem o conhece.")),
-
-    h("section", {},
-      h("h3", {}, "Notas"),
-      (factos.length > 0 || e.notas) && h("ul", { class: "notas" },
-        e.notas && h("li", {}, h("span", { class: "texto-nota" }, e.notas)),
-        factos.map((f) => h("li", {}, h("span", { class: "texto-nota" }, f.texto),
-          h("button", { class: "icone", "aria-label": "Apagar nota", onclick: async () => {
-            await sb.from("factos").delete().eq("id", f.id); await carregarRede(); aviso("Nota apagada"); vFicha(id);
-          } }, "✕")))),
-      h("div", { class: "linha" }, novaNota, h("button", { class: "sec fixo", onclick: gravarNota }, "Guardar"))),
-
-    outras.length > 0 && h("section", {},
-      h("h3", {}, e.e_eu ? "As minhas ligações" : "Ligações"),
-      h("div", { class: "lista" }, outras.map(linhaRel))),
-  );
-}
-const PESO = { forte: 3, media: 2, fraca: 1 };
-const primeiroNome = (e) => e.tipo === "pessoa" && !e.sem_nome ? e.nome.split(/\s+/)[0] : e.nome;
-
-/** Primeira pessoa do caminho (a quem pedir a apresentação). */
-function aQuemPedir(c) { return c.nos.slice(1, -1).map(porId).find((x) => x?.tipo === "pessoa") ?? porId(c.nos[1]); }
-function caminhosUteis(id, max = 3) {
-  const vistos = new Set();
-  return encontrarCaminhos(rede, euId, [id], { porAlvo: 6 }).filter((c) => {
-    const p = aQuemPedir(c)?.id; if (vistos.has(p)) return false; vistos.add(p); return true;
-  }).slice(0, max);
-}
-function cartaoCaminho(c) {
-  const pedir = aQuemPedir(c);
-  return h("div", { class: "cartao caminho" },
-    h("p", { class: "pedir" }, "Pede a ", h("a", { href: "#ficha/" + pedir.id }, pedir.nome)),
-    h("p", { class: "cadeia" }, c.nos.map((no, i) => {
-      const x = porId(no), rel = c.arestas[i - 1];
-      return [
-        i > 0 && h("span", { class: "elo" }, rel.tipo, rel.tempo !== "atual" ? ` (${rel.tempo})` : "", " ›"),
-        h("span", { class: "no" }, no === euId ? euNome : i === c.nos.length - 1 ? x?.nome : h("a", { href: "#ficha/" + no }, x?.nome)),
-      ];
-    })));
 }
 
 function editarRelacaoGravada(r, depois) {
@@ -1211,25 +1275,6 @@ function editarEntidadeGravada(e) {
   const caixaSector = campo("Sector", sector); caixaSector.hidden = tipo !== "empresa";
   const notas = h("textarea", { rows: 3 }, e.notas ?? "");
   const semNome = h("input", { type: "checkbox", checked: e.sem_nome });
-  // Duplicados: sugere quem partilha um nome; pesquisa para o resto.
-  const palavrasNome = normalizar(e.nome).split(/\s+/).filter((p) => p.length > 2);
-  const parecidos = rede.entidades.filter((x) => x.id !== e.id && !x.e_eu && x.tipo === e.tipo &&
-    normalizar(x.nome).split(/\s+/).some((p) => palavrasNome.includes(p)));
-  const listaDup = h("div", { class: "lista" });
-  const procuraDup = h("input", { type: "search", placeholder: "Procurar a entrada duplicada", autocomplete: "off" });
-  const desenharDup = () => {
-    const q = procuraDup.value.trim();
-    const l = q ? procurarLocal(q).filter((x) => x.id !== e.id) : parecidos;
-    listaDup.hidden = !l.length;
-    listaDup.replaceChildren(...l.slice(0, 5).map((x) => h("button", { class: "linha-item", onclick: async () => {
-      if (!confirm(`Juntar «${x.nome}» a «${e.nome}»? Tudo o que «${x.nome}» tem passa para aqui.`)) return;
-      const { error } = await sb.rpc("fundir_entidades", { manter: e.id, remover: x.id });
-      if (error) return aviso("Erro: " + error.message, true);
-      f.fechar(); await carregarRede(); aviso("Juntado"); vFicha(e.id);
-    } }, avatar(x), h("span", { class: "corpo" }, h("b", {}, x.nome), h("span", { class: "sub" }, x.descricao ?? nomeTipo[x.tipo])), h("span", { class: "etiqueta" }, "Juntar"))));
-  };
-  procuraDup.addEventListener("input", desenharDup);
-  desenharDup();
   junta(f.caixa,
     !e.e_eu && campo("Nome", nome),
     !e.e_eu && segmentos(TIPOS.map(([v, t]) => [v, t.split(" /")[0]]), tipo, (v) => { tipo = v; caixaSector.hidden = v !== "empresa"; }),
@@ -1245,8 +1290,7 @@ function editarEntidadeGravada(e) {
     } }, "Guardar")),
     !e.e_eu && [
       h("h3", {}, "É um duplicado?"),
-      h("p", { class: "pequeno" }, parecidos.length ? "Pode ser uma destas? Toca para juntar." : "Procura a outra entrada para juntar as duas."),
-      listaDup, h("div", { style: "height:8px" }), procuraDup,
+      h("button", { class: "sec largo", onclick: () => { f.fechar(); escolherParaJuntar(e); } }, "Juntar com outra entrada…"),
       h("h3", {}, "Apagar"),
       h("button", { class: "perigo largo", onclick: async () => {
         if (!confirm(`Apagar «${e.nome}» com todas as ligações e notas? Não dá para desfazer.`)) return;
@@ -1360,6 +1404,10 @@ async function vFeedback() {
 }
 
 // ---------- arranque ----------
+// Teclado aberto no telemóvel: esconde o menu de baixo; volta um instante depois de sair, para não ficar por baixo do dedo.
+let tTeclado;
+addEventListener("focusin", (ev) => { if (ev.target.matches?.("main input, main textarea")) { clearTimeout(tTeclado); document.body.classList.add("teclado"); } });
+addEventListener("focusout", () => { clearTimeout(tTeclado); tTeclado = setTimeout(() => document.body.classList.remove("teclado"), 400); });
 document.getElementById("btn-feedback").addEventListener("click", abrirFeedback);
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
 sb.auth.onAuthStateChange((ev) => { if (ev === "SIGNED_OUT") ecraLogin(); });
