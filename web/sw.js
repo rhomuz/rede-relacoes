@@ -1,7 +1,7 @@
 // Service worker mínimo: permite instalar a app e abrir o ecrã de captura sem rede.
 // Rede primeiro (para receber sempre a versão nova), cache como recurso.
-const CACHE = "rede-v9";
-const BASE = ["./", "index.html", "styles.css", "app.js", "config.js", "lib/caminhos.js", "lib/candidatos.js", "lib/mapa.js",
+const CACHE = "rede-v10";
+const BASE = ["./", "index.html", "styles.css", "app.js", "config.js", "lib/caminhos.js", "lib/candidatos.js", "lib/mapa.js", "lib/indice.js",
   "manifest.webmanifest", "icons/icon-192.png"];
 
 self.addEventListener("install", (e) => {

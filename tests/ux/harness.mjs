@@ -6,13 +6,15 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { SEMENTE, semearNoNavegador } from "./rede-semente.js";
+import { sementeGrande } from "./rede-grande.js";
 import { FIXTURES } from "./casos.js";
 
 const aqui = path.dirname(fileURLToPath(import.meta.url));
 const WEB = path.resolve(aqui, process.env.WEB_DIR ?? "../../web");
 const TIPOS = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".png": "image/png", ".webmanifest": "application/json", ".svg": "image/svg+xml" };
 
-export async function arrancar({ semear = true, larg } = {}) {
+/** Por omissão a rede tem ~1000 pessoas (rede-grande.js); `pequena: true` usa só as 30 entidades dos casos. */
+export async function arrancar({ semear = true, larg, pequena = false } = {}) {
   const srv = http.createServer((req, res) => {
     let p = decodeURIComponent(new URL(req.url, "http://x").pathname);
     if (p.endsWith("/")) p += "index.html";
@@ -33,7 +35,7 @@ export async function arrancar({ semear = true, larg } = {}) {
   page.on("dialog", (d) => d.accept());
   if (semear) {
     await page.goto(url + "#vazio");
-    await page.evaluate(`(${semearNoNavegador.toString()})(${JSON.stringify(SEMENTE)})`);
+    await page.evaluate(`(${semearNoNavegador.toString()})(${JSON.stringify(pequena ? SEMENTE : sementeGrande())})`);
   }
   await page.goto(url);
   await page.waitForTimeout(400);
