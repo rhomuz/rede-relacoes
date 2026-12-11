@@ -789,7 +789,7 @@ function vProcurar() {
   desenhar();
 }
 
-// ---------- mapa: os teus grupos como fatias, depois um grupo, depois uma pessoa ----------
+// ---------- grupos do mapa ----------
 const CORES_GRUPO = ["#5b8def", "#9b6bd6", "#d6893b", "#16a36b", "#e2558f", "#c9a227", "#3aa6b9", "#b5654a", "#6d8f3a"];
 /** Grupos à volta de mim: cada pessoa que conheço aparece num só. */
 function gruposMapa() {
@@ -824,73 +824,179 @@ function discoPessoa(e, x, y, cor, r = 17) {
   return g;
 }
 
+// ---------- mapa de bolas: o que tocas vai para o centro, à volta ficam as ligações ----------
+const MAX_VIZ = 12; // bolas à volta do centro (a última passa a "+N" quando há mais)
+const chaveGrupo = (nome) => "g:" + nome;
+let MAPA = null; // estado do palco enquanto o mapa está aberto
+
+/** O nó por trás de uma chave do trilho: eu, um grupo (g:nome) ou uma entidade. */
+function noMapa(k, gs) {
+  if (k === "eu") return { k, tipo: "eu", nome: euNome };
+  if (k.startsWith("g:")) { const g = gs.find((x) => x.nome === k.slice(2)); return g && { k, tipo: "circulo", nome: g.nome, g }; }
+  const e = porId(k);
+  return e && !e.e_eu ? { k, tipo: e.tipo === "pessoa" ? "pessoa" : "org", nome: e.nome, e } : null;
+}
+/** O que fica à volta de cada centro: { k, rel, antes }. */
+function vizinhosMapa(no, gs) {
+  if (no.tipo === "eu") return gs.map((g) => ({ k: chaveGrupo(g.nome), antes: g.passado }));
+  if (no.tipo === "circulo") return [...[...no.g.pessoas].sort(porUtilidade), ...no.g.orgs].map((e) => ({ k: e.id, antes: no.g.passado }));
+  const viz = IX.vizinhos(no.e.id).filter((v) => !v.e.e_eu);
+  const orgs = viz.filter((v) => v.e.tipo !== "pessoa").sort((a, b) => (a.tempo === "passado") - (b.tempo === "passado") || porUtilidade(a.e, b.e));
+  const gente = viz.filter((v) => v.e.tipo === "pessoa").sort((a, b) => nivelDe(a.e.id) - nivelDe(b.e.id) || porUtilidade(a.e, b.e));
+  return [...orgs, ...gente].map((v) => ({ k: v.e.id, rel: v.e.tipo !== "pessoa" ? v.rels[0] : null, antes: v.tempo === "passado" }));
+}
+function tamanhoBola(no, centro) {
+  if (centro) return no.tipo === "eu" ? 88 : 82;
+  if (no.tipo === "circulo") return Math.min(74, Math.round(40 + Math.sqrt(no.g.n) * 3));
+  return no.tipo === "org" ? 52 : 50;
+}
+/** Posições à volta do centro: um anel até 10; mais do que isso, dois anéis desencontrados. */
+function posicoesMapa(n, W, H) {
+  const cx = W / 2, cy = H / 2, r = Math.min(W / 2 - 52, 150), l = [];
+  const anel = (k, rx, ry, desvio) => { for (let i = 0; i < k; i++) { const a = -Math.PI / 2 + (i + desvio) * 2 * Math.PI / k; l.push([cx + Math.cos(a) * rx, cy + Math.sin(a) * ry]); } };
+  if (n <= 10) anel(n, r, r * (n > 8 ? 1.16 : 1.08), 0);
+  else { const a1 = Math.ceil(n * 0.4); anel(a1, r * 0.64, r * 0.78, 0); anel(n - a1, r, r * 1.3, 0.5); }
+  return l;
+}
+function conteudoBola(el, no, centro, it) {
+  const t = tamanhoBola(no, centro);
+  el.className = "bola " + no.tipo + (centro ? " centro" : "") + (it?.antes ? " antes" : "");
+  el.style.setProperty("--t", t + "px");
+  let disco, nome = "";
+  if (no.tipo === "eu") disco = h("span", { class: "d" }, euNome);
+  else if (no.tipo === "circulo") {
+    disco = h("span", { class: "d", style: `--cor:${no.g.cor}` }, no.g.n);
+    nome = no.nome;
+  } else if (no.tipo === "org") {
+    disco = h("span", { class: "d" }, iniciaisNo(no.e));
+    nome = [no.nome, centro ? h("span", {}, plural(IX.contactos(no.e.id), "pessoa", "pessoas")) : it?.rel && h("span", {}, it.rel)];
+  } else {
+    disco = h("span", { class: "d", style: `--cor:${corNivel(no.e.id)}` }, iniciaisNo(no.e));
+    nome = centro || no.e.sem_nome ? no.nome : primeiroNome(no.e);
+  }
+  el.replaceChildren(...nos([disco, nome && h("span", { class: "nome" }, nome)]));
+  el.setAttribute("aria-label", no.tipo === "circulo" ? `${no.nome}, ${plural(no.g.n, "pessoa", "pessoas")}` : no.nome);
+}
+
+function caminhoDoHash() {
+  const [, ...resto] = location.hash.slice(1).split("/");
+  return ["eu", ...resto.filter(Boolean).map(decodeURIComponent)];
+}
+const hashMapa = (pilha) => "#" + ["mapa", ...pilha.slice(1).map(encodeURIComponent)].join("/");
+
 function vMapa() {
   titulo("Mapa");
   const gs = gruposMapa();
-  if (!gs.length) return mostrar(h("div", { class: "vazio" }, h("p", {}, "Ainda não há ninguém no mapa."), h("a", { class: "botao principal", href: "#captar" }, "Registar a primeira pessoa")));
-  const W = 400, H = 420, cx = W / 2, cy = H / 2, R1 = 66, R2 = 150;
-  const tot = gs.reduce((s, g) => s + Math.sqrt(g.n), 0);
-  const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, width: "100%", role: "group", "aria-label": "Os teus grupos" });
-  const arco = (r, a) => [cx + Math.cos(a) * r, cy + Math.sin(a) * r];
-  let a0 = -Math.PI / 2;
-  for (const g of gs) {
-    let da = (Math.sqrt(g.n) / tot) * Math.PI * 2; if (da > Math.PI * 2 - 0.02) da = Math.PI * 2 - 0.02;
-    const a1 = a0 + da, gap = gs.length > 1 ? 0.012 : 0;
-    const [x1, y1] = arco(R1, a0 + gap), [x2, y2] = arco(R2, a0 + gap), [x3, y3] = arco(R2, a1 - gap), [x4, y4] = arco(R1, a1 - gap);
-    const big = da > Math.PI ? 1 : 0, am = (a0 + a1) / 2;
-    const [lx, ly] = arco((R1 + R2) / 2 + 6, am);
-    const fatia = noSvg(svgEl("g"), "grupo/" + encodeURIComponent(g.nome), `${g.nome}, ${g.n}`);
-    fatia.append(svgEl("path", { d: `M${x1},${y1} L${x2},${y2} A${R2},${R2} 0 ${big} 1 ${x3},${y3} L${x4},${y4} A${R1},${R1} 0 ${big} 0 ${x1},${y1}Z`,
-      fill: g.cor, "fill-opacity": ".16", stroke: g.cor, "stroke-width": 1.5, "stroke-dasharray": g.passado ? "5 4" : "none" }));
-    if (da > 0.32) {
-      const nome = da > 0.5 ? (g.nome.length > 16 ? g.nome.slice(0, 15) + "…" : g.nome) : g.nome.split(" ")[0].slice(0, 10);
-      fatia.append(textoSvg(lx, ly - 4, nome, { "font-size": da > 0.5 ? 13.5 : 11.5, "font-weight": 700, fill: "#14202e" }),
-        textoSvg(lx, ly + 14, String(g.n), { "font-size": 13, fill: "#5d6b7a" }));
-    }
-    svg.append(fatia);
-    // As 3 pessoas que mais portas abrem, fora das fatias grandes.
-    if (da > 0.7) [...g.pessoas].sort(porUtilidade).slice(0, 3).forEach((p, i) => {
-      const [px, py] = arco(R2 + 26, a0 + da * (0.25 + i * 0.25));
-      svg.append(noSvg(discoPessoa(p, px, py, g.cor, 15), "ficha/" + p.id, p.nome));
-    });
-    a0 = a1;
-  }
-  svg.append(svgEl("circle", { cx, cy, r: 44, fill: "#14202e" }), textoSvg(cx, cy + 6, euNome, { "font-size": 17, "font-weight": 700, fill: "#fff" }));
-  const segundo = rede.entidades.filter((e) => e.tipo === "pessoa" && nivelDe(e.id) === 2).length;
-  mostrar(
-    h("p", { class: "dica" }, "Os teus grupos. Toca num grupo para o abrir, ou numa pessoa para ver as ligações dela."),
-    h("div", { class: "mapa" }, svg),
-    h("div", { class: "legenda" }, h("span", {}, "tamanho = n.º de pessoas"), h("span", {}, "– – antes"), h("span", {}, "bolinhas = quem te liga a mais gente")),
-    h("h3", {}, "Grupos"),
-    h("div", { class: "lista" }, gs.map((g) => h("a", { class: "linha-item", href: "#grupo/" + encodeURIComponent(g.nome) },
-      h("span", { class: "avatar contagem", style: `background:${g.cor}22;color:${g.cor}` }, g.n),
-      h("span", { class: "corpo" }, h("b", {}, g.nome), h("span", { class: "sub" }, (g.passado ? "antes · " : "") + g.rel)),
-      h("span", { class: "seta", "aria-hidden": "true" }, "›")))),
-    segundo > 0 && h("p", { class: "resumo" }, `+ ${plural(segundo, "pessoa", "pessoas")} a 2 passos: encontras pela pesquisa ou à volta de quem as conhece.`),
-  );
+  if (!gs.length) { MAPA = null; return mostrar(h("div", { class: "vazio" }, h("p", {}, "Ainda não há ninguém no mapa."), h("a", { class: "botao principal", href: "#captar" }, "Registar a primeira pessoa"))); }
+  let pilha = caminhoDoHash();
+  const bom = pilha.findIndex((k, i) => i > 0 && !noMapa(k, gs));
+  if (bom > 0) pilha = pilha.slice(0, bom);
+  // Voltar atrás (botão do telemóvel) com o mapa aberto: anima no mesmo palco.
+  if (MAPA && app.contains(MAPA.palco)) { MAPA.gs = gs; MAPA.pilha = pilha; MAPA.pagina = 0; return desenharMapa(); }
+  const palco = h("div", { class: "palco", role: "group", "aria-label": "Mapa da rede" });
+  palco.append(svgEl("svg", { class: "linhas", "aria-hidden": "true" }));
+  const trilho = h("nav", { class: "trilho", "aria-label": "Caminho no mapa" });
+  const cartao = h("div", { class: "cartao-mapa", "aria-live": "polite" });
+  MAPA = { gs, pilha, pagina: 0, palco, trilho, cartao, dom: new Map() };
+  mostrar(trilho, palco,
+    h("div", { class: "legenda" }, h("span", {}, h("i", { class: "o n1" }), "conheces"), h("span", {}, h("i", { class: "o n2" }), "2.º"),
+      h("span", {}, h("i", { class: "o n3" }), "3.º"), h("span", {}, h("i", { class: "o q" }), "empresa / grupo"), h("span", {}, "– – antes")),
+    cartao);
+  desenharMapa();
 }
 
+function irMapa(k) {
+  const M = MAPA;
+  if (k === "__mais") {
+    const total = vizinhosMapa(noMapa(M.pilha.at(-1), M.gs), M.gs).length;
+    M.pagina = (M.pagina + 1) * (MAX_VIZ - 1) >= total ? 0 : M.pagina + 1;
+    return desenharMapa();
+  }
+  if (k === M.pilha.at(-1)) return;
+  const i = M.pilha.indexOf(k);
+  M.pilha = i >= 0 ? M.pilha.slice(0, i + 1) : [...M.pilha, k];
+  M.pagina = 0;
+  history.pushState(null, "", hashMapa(M.pilha));
+  sessionStorage.setItem("navegou", "1");
+  desenharMapa();
+}
+
+function desenharMapa() {
+  const M = MAPA, { gs, palco, dom } = M;
+  const nosPilha = M.pilha.map((k) => noMapa(k, gs));
+  const centro = nosPilha.at(-1);
+  const todos = vizinhosMapa(centro, gs);
+  const porPag = MAX_VIZ - 1, paginado = todos.length > MAX_VIZ;
+  const fatia = paginado ? todos.slice(M.pagina * porPag, M.pagina * porPag + porPag) : todos;
+  const resto = paginado ? todos.length - (M.pagina * porPag + fatia.length) : 0;
+  const itens = paginado ? [...fatia, { k: "__mais" }] : fatia;
+  const W = palco.clientWidth || 380, H = palco.clientHeight || 470, cx = W / 2, cy = H / 2;
+  const pos = posicoesMapa(itens.length, W, H);
+  const anterior = dom.get(M.pilha.at(-2));
+  const vivos = new Set();
+  const colocar = (k, x, y, ehCentro, it) => {
+    let el = dom.get(k);
+    if (!el) {
+      el = h("button", { type: "button", class: "bola entra", onclick: () => irMapa(k) });
+      el.style.left = anterior?.style.left ?? cx + "px"; el.style.top = anterior?.style.top ?? cy + "px";
+      dom.set(k, el); palco.append(el);
+    }
+    if (k === "__mais") {
+      el.className = "bola mais"; el.style.setProperty("--t", "54px");
+      el.replaceChildren(h("span", { class: "d" }, resto > 0 ? "+" + resto : "↺"), h("span", { class: "nome" }, resto > 0 ? "ver mais" : "do início"));
+      el.setAttribute("aria-label", resto > 0 ? `Ver mais ${resto}` : "Voltar ao início");
+    } else conteudoBola(el, noMapa(k, gs), ehCentro, it);
+    el.style.zIndex = ehCentro ? 3 : 2;
+    requestAnimationFrame(() => { el.style.left = x + "px"; el.style.top = y + "px"; el.classList.remove("entra"); });
+    vivos.add(k);
+  };
+  colocar(centro.k, cx, cy, true);
+  itens.forEach((it, i) => colocar(it.k, pos[i][0], pos[i][1], false, it));
+  for (const [k, el] of dom) if (!vivos.has(k)) { dom.delete(k); el.classList.add("sai"); setTimeout(() => el.remove(), 350); }
+  const svg = palco.querySelector("svg.linhas");
+  svg.replaceChildren(...itens.filter((it) => it.k !== "__mais").map((it) => svgEl("line", { x1: cx, y1: cy, x2: pos[itens.indexOf(it)][0], y2: pos[itens.indexOf(it)][1], class: it.antes ? "antes" : "" })));
+  // Trilho: uma mini-bola por passo; tocar volta a esse ponto.
+  M.trilho.replaceChildren(...nosPilha.flatMap((no, i) => [
+    i > 0 && h("span", { class: "sep", "aria-hidden": "true" }, "›"),
+    h("button", { type: "button", class: "passo" + (i === nosPilha.length - 1 ? " atual" : ""), "aria-current": i === nosPilha.length - 1 ? "step" : null, onclick: () => irMapa(no.k) },
+      h("span", { class: "mini " + no.tipo, style: no.tipo === "circulo" ? `--cor:${no.g.cor}` : no.tipo === "pessoa" ? `--cor:${corNivel(no.e.id)}` : "" },
+        no.tipo === "eu" ? iniciais(euNome) : no.tipo === "circulo" ? no.g.n : iniciaisNo(no.e)),
+      no.tipo === "pessoa" && !no.e.sem_nome ? primeiroNome(no.e) : no.nome),
+  ].filter(Boolean)));
+  M.trilho.scrollLeft = 1e4;
+  M.cartao.replaceChildren(...nos(cartaoMapa(centro, todos.length)));
+}
+
+function cartaoMapa(no, nViz) {
+  const botoes = (...b) => h("div", { class: "botoes" }, b);
+  if (no.tipo === "eu") {
+    const total = MAPA.gs.reduce((s, g) => s + g.pessoas.length, 0);
+    const segundo = rede.entidades.filter((e) => e.tipo === "pessoa" && nivelDe(e.id) === 2).length;
+    return [h("b", { class: "t" }, "Os teus grupos"),
+      h("span", { class: "s" }, `${plural(total, "pessoa que conheces", "pessoas que conheces")}, em ${plural(MAPA.gs.length, "grupo", "grupos")}. Toca num grupo para ver quem lá está.`),
+      segundo > 0 && h("span", { class: "s" }, `+ ${plural(segundo, "pessoa", "pessoas")} a 2 passos, à volta de quem as conhece.`)];
+  }
+  if (no.tipo === "circulo") {
+    const g = no.g;
+    return [h("b", { class: "t" }, g.nome),
+      h("span", { class: "s" }, [plural(g.n, "pessoa", "pessoas"), g.passado && "antes", g.rel].filter(Boolean).join(" · "),
+        nViz > MAX_VIZ ? ". À volta: as que te ligam a mais gente primeiro; toca em “+” para ver as seguintes." : "."),
+      botoes(h("a", { class: "botao", href: "#grupo/" + encodeURIComponent(g.nome) }, "Ver em lista"), h("a", { class: "botao", href: "#procurar" }, "Procurar"))];
+  }
+  const e = no.e;
+  return [h("b", { class: "t" }, e.nome), h("span", { class: "s" }, subEntidade(e)),
+    no.tipo === "pessoa" && nivelDe(e.id) > 1 && linhaCaminho(e.id), viaDe(e.id),
+    h("span", { class: "s" }, nViz ? `À volta: ${plural(nViz, "ligação", "ligações")}.` : "Sem mais ligações registadas."),
+    botoes(h("a", { class: "botao principal", href: "#ficha/" + e.id }, "Abrir ficha"), h("a", { class: "botao", href: "#captar" }, "＋ Registar"))];
+}
+addEventListener("resize", () => { if (MAPA && app.contains(MAPA.palco)) desenharMapa(); });
+
+/** Um grupo em lista (a partir do cartão do mapa), com pesquisa dentro do grupo. */
 function vGrupo(nome) {
   const g = gruposMapa().find((x) => x.nome === nome);
   if (!g) { location.hash = "mapa"; return; }
   titulo(g.nome, true);
   const ordem = [...g.pessoas].sort(porUtilidade);
-  const top = ordem.slice(0, 24);
-  const W = 400, H = 330, cx = W / 2, cy = H / 2;
-  const pos = top.map((p, i) => {
-    const anel = i < 8 ? 0 : 1, nA = anel ? Math.min(16, top.length - 8) : Math.min(8, top.length), j = anel ? i - 8 : i;
-    const a = -Math.PI / 2 + (j + (anel ? 0.5 : 0)) * 2 * Math.PI / nA, r = anel ? 140 : 82;
-    return { p, x: cx + Math.cos(a) * r * 1.05, y: cy + Math.sin(a) * r * 0.95 };
-  });
-  const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H + 20}`, width: "100%", role: "group", "aria-label": "Quem te liga a mais gente em " + g.nome });
-  for (const { x, y } of pos) svg.append(svgEl("line", { x1: cx, y1: cy, x2: x, y2: y, stroke: g.cor, "stroke-opacity": ".35", "stroke-dasharray": g.passado ? "4 4" : "none" }));
-  for (const { p, x, y } of pos) {
-    const no = noSvg(discoPessoa(p, x, y, g.cor), "ficha/" + p.id, p.nome);
-    const partes = p.nome.split(/\s+/);
-    no.append(textoSvg(x, y + 31, partes.length > 1 ? `${partes[0]} ${partes.at(-1)[0]}.` : p.nome, { "font-size": 10.5, fill: "#14202e" }));
-    svg.append(no);
-  }
-  svg.append(svgEl("circle", { cx, cy, r: 30, fill: g.cor }), textoSvg(cx, cy + 5, String(g.n), { "font-size": 14, "font-weight": 700, fill: "#fff" }));
   const linha = (p) => linhaPessoa(p, { motivo: [subEntidade(p), `liga-te a ${plural(IX.contactos(p.id), "pessoa", "pessoas")}`].join(" · ") });
   const corpo = h("div");
   const procura = h("input", { type: "search", placeholder: `Procurar entre ${plural(g.n, "pessoa", "pessoas")}`, autocomplete: "off", "aria-label": "Procurar no grupo" });
@@ -898,7 +1004,7 @@ function vGrupo(nome) {
     const t = termosUteis(procura.value);
     if (!t.length) {
       corpo.replaceChildren(...nos([
-        top.length > 0 && [h("p", { class: "dica" }, `No mapa: as ${top.length} pessoas que te ligam a mais gente.`), h("div", { class: "mapa" }, svg)],
+        h("p", { class: "dica" }, h("a", { href: hashMapa(["eu", chaveGrupo(g.nome)]) }, "Ver no mapa")),
         bloco(`Todas (${ordem.length}) · ordenadas por utilidade`, ordem, linha, { mostrar: 12 }),
         g.orgs.length > 0 && bloco("Empresas e grupos", g.orgs, (e) => linhaEmpresa(e)),
       ]));
@@ -912,6 +1018,7 @@ function vGrupo(nome) {
   mostrar(h("form", { class: "procura", role: "search", onsubmit: (ev) => { ev.preventDefault(); procura.blur(); } }, procura), corpo);
   desenhar();
 }
+
 
 /** Mapa à volta de uma pessoa: só as ligações dela. Em cima onde está/esteve; à esquerda eu; em baixo pessoas. */
 function mapaPessoa(e) {
