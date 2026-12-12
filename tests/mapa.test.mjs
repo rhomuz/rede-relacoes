@@ -27,6 +27,25 @@ test("círculos: membros do mesmo grupo juntam-se, com o grupo lá dentro", () =
   assert.ok(soltos.some((v) => v.e.id === "prima"));
 });
 
+test("círculos: família que está numa organização aparece nos dois", () => {
+  const r = { entidades: [...rede.entidades, E("irma", "pessoa", "Sara Prego")],
+    relacoes: [...rede.relacoes, R("eu", "irmã", "irma"), R("prima", "membro de", "clube")] };
+  const { circulos: cs, soltos } = circulos(r, "eu");
+  const ids = (n) => cs.find((c) => c.nome === n).membros.map((m) => m.e.id).sort();
+  assert.deepEqual(ids("Família"), ["irma", "prima"]);
+  assert.deepEqual(ids("Clube Norte"), ["ana", "clube", "prima", "rui"]);
+  assert.ok(!soltos.some((v) => v.e.id === "prima"));
+  // Só na família e num grupo que se desfaz: não aparece também em Outros.
+  const r2 = { entidades: rede.entidades, relacoes: [...rede.relacoes, R("prima", "membro de", "clube")] };
+  const c2 = circulos(r2, "eu");
+  assert.equal([...c2.soltos, ...c2.circulos.flatMap((c) => c.membros)].filter((v) => v.e.id === "prima").length, 1);
+  // Família que trabalha numa empresa onde tenho outro contacto (a empresa não está ligada a mim).
+  const r3 = { entidades: [...rede.entidades, E("cam", "grupo", "Câmara Fictícia"), E("luis", "pessoa", "Luís Sá")],
+    relacoes: [...rede.relacoes, R("prima", "chefe de divisão em", "cam"), R("luis", "trabalha em", "cam"), R("eu", "conhece", "luis")] };
+  const c3 = circulos(r3, "eu");
+  assert.deepEqual(c3.circulos.find((c) => c.nome === "Câmara Fictícia").membros.map((m) => m.e.id).sort(), ["luis", "prima"]);
+});
+
 test("duplicados ignoram Lda e acentos, não as entidades sem nome", () => {
   assert.equal(chaveNome("Tecelagem Sol Lda"), chaveNome("Tecelagem Sol"));
   const d = duplicados(rede.entidades);

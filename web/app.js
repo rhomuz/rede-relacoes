@@ -970,7 +970,7 @@ function desenharMapa() {
 function cartaoMapa(no, nViz) {
   const botoes = (...b) => h("div", { class: "botoes" }, b);
   if (no.tipo === "eu") {
-    const total = MAPA.gs.reduce((s, g) => s + g.pessoas.length, 0);
+    const total = new Set(MAPA.gs.flatMap((g) => g.pessoas.map((p) => p.id))).size;
     const segundo = rede.entidades.filter((e) => e.tipo === "pessoa" && nivelDe(e.id) === 2).length;
     return [h("b", { class: "t" }, "Os teus grupos"),
       h("span", { class: "s" }, `${plural(total, "pessoa que conheces", "pessoas que conheces")}, em ${plural(MAPA.gs.length, "grupo", "grupos")}. Toca num grupo para ver quem lá está.`),

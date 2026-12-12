@@ -42,12 +42,13 @@ export function vizinhos(rede, id, adj = adjacencia(rede.relacoes), porId = new 
   return [...m.values()];
 }
 
-const FAMILIA = /\b(prim[oa]s?|irm[aã]o?s?|pai|m[aã]e|filh[oa]|tio|tia|sobrinh|cunhad|casad|marido|mulher|av[oó]|madrinha|padrinho)\b/i;
+// Limites de palavra com letras acentuadas ("irmã", "mãe", "avó"): o \b do JS só conhece [A-Za-z0-9_].
+const FAMILIA = /(?<!\p{L})(prim[oa]s?|irm[aã](o|os|s)?|irm[aã]os|pais?|m[aã]e|filh[oa]s?|tio|tia|tios|sobrinh\p{L}*|cunhad\p{L}*|casad\p{L}*|marido|mulher|av[oóô]s?|madrinha|padrinho)(?!\p{L})/iu;
 const EX_COLEGA = /trabalhou com/i;
 
 /**
  * Agrupa as ligações diretas do utilizador em círculos, para o mapa não ter dezenas de pontos soltos.
- * Regras (por ordem): família; quem está numa empresa/grupo a que o utilizador também está ligado
+ * Regras (por ordem): família (e também a organização onde está, se houver); quem está numa empresa/grupo a que o utilizador também está ligado
  * (ex.: colegas, membros do mesmo clube); ex-colegas; quem partilha uma empresa com outro contacto;
  * empresas e grupos soltos. Círculos com menos de 2 membros desfazem-se.
  */
@@ -64,11 +65,15 @@ export function circulos(rede, euId, adj = adjacencia(rede.relacoes)) {
   for (const v of meus) if (v.e.tipo === "pessoa") for (const w of casas(v)) if (meusIds.has(w.e.id)) contaOrg.set(w.e.id, (contaOrg.get(w.e.id) ?? 0) + 1);
   const resto = [];
   const cabecas = new Set();
+  const familiaSo = []; // família sem organização em comum comigo: pode ainda juntar-se a colegas dela (abaixo)
   for (const v of meus) {
     if (v.e.tipo !== "pessoa") { resto.push(v); continue; }
-    if (v.rels.some((t) => FAMILIA.test(t))) { junta("Família", v); continue; }
+    const familia = v.rels.some((t) => FAMILIA.test(t));
+    if (familia) junta("Família", v);
+    // Quem é família e trabalha numa organização onde tenho contactos aparece também lá.
     const org = casas(v).filter((w) => (contaOrg.get(w.e.id) ?? 0) >= 2).sort((a, b) => contaOrg.get(b.e.id) - contaOrg.get(a.e.id))[0];
     if (org) { junta(org.e.nome, v); cabecas.add(org.e.id); continue; }
+    if (familia) { familiaSo.push(v); continue; }
     if (v.rels.some((t) => EX_COLEGA.test(t))) { junta("Ex-colegas", v); continue; }
     resto.push(v);
   }
@@ -82,12 +87,15 @@ export function circulos(rede, euId, adj = adjacencia(rede.relacoes)) {
   }
   // Pessoas que partilham uma empresa (que eu não conheço diretamente).
   const porCasa = new Map();
-  for (const v of soltos) { const c = casas(v)[0]; if (c) { if (!porCasa.has(c.e.nome)) porCasa.set(c.e.nome, []); porCasa.get(c.e.nome).push(v); } }
+  for (const v of [...soltos, ...familiaSo]) { const c = casas(v)[0]; if (c) { if (!porCasa.has(c.e.nome)) porCasa.set(c.e.nome, []); porCasa.get(c.e.nome).push(v); } }
   const ficam = [];
   for (const v of soltos) { const c = casas(v)[0]; if (c && porCasa.get(c.e.nome).length >= 2) junta(c.e.nome, v); else ficam.push(v); }
+  for (const v of familiaSo) { const c = casas(v)[0]; if (c && porCasa.get(c.e.nome).length >= 2) junta(c.e.nome, v); }
   if (orgsSoltas.length >= 3) grupos.set("Empresas e grupos", { nome: "Empresas e grupos", membros: orgsSoltas }); else ficam.push(...orgsSoltas);
   const lista = [];
-  for (const g of grupos.values()) { if (g.membros.length < 2) ficam.push(...g.membros); else lista.push(g); }
+  for (const g of grupos.values()) if (g.membros.length >= 2) lista.push(g);
+  const noMapa = new Set(lista.flatMap((g) => g.membros.map((v) => v.e.id)));
+  for (const g of grupos.values()) if (g.membros.length < 2) ficam.push(...g.membros.filter((v) => !noMapa.has(v.e.id)));
   lista.sort((a, b) => b.membros.length - a.membros.length);
   return { circulos: lista, soltos: ficam };
 }
