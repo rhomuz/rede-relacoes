@@ -16,7 +16,9 @@ await page.goto(url + "#procurar"); await page.fill("input[type=search]", "quem 
 await foto("05-pesquisa");
 await page.fill("input[type=search]", "quem me faz chegar a empresas de calçado?"); await foto("05b-calcado", true);
 await page.goto(url + "#mapa"); await foto("06-mapa", true);
-await page.locator("main a.linha-item").first().click(); await foto("07-grupo");
-await page.locator("main a.linha-item").first().click(); await foto("08-pessoa", true);
+await page.locator(".bola.circulo:not(.centro)").first().click(); await foto("07-grupo", true);
+await page.locator(".bola.pessoa:not(.centro)").first().click(); await foto("08-pessoa", true);
+await page.locator(".bola.n2:not(.centro), .bola.pessoa:not(.centro)").last().click(); await foto("08b-segundo", true);
+await page.goto(url + "#grupo/" + encodeURIComponent(await page.locator(".trilho .passo").nth(1).innerText())); await foto("07b-grupo-lista");
 await page.goto(url + "#duplicados"); await foto("09-duplicados");
 await fechar();

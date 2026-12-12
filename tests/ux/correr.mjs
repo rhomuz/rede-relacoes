@@ -104,6 +104,7 @@ const cdp = await ctx.newCDPSession(page);
 await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 });
 const medir = async (nome, acao, pronto) => { // pronto = texto que tem de aparecer no ecrã novo
   // Espera que o ecrã mude mesmo (o texto do <main> diferente do de antes) e que o elemento esperado exista.
+  await page.waitForTimeout(600); // deixa acabar a animação das bolas (o Playwright só toca em elementos parados)
   const antes = await page.locator("main").innerText();
   const t0 = Date.now(); await acao();
   await page.waitForFunction(([a, t]) => { const x = document.querySelector("main").innerText; return x !== a && x.toUpperCase().includes(t.toUpperCase()); }, [antes, pronto]);
@@ -119,9 +120,13 @@ const rapidez = [
   await medir("Escrever “calçado”", () => page.fill("input[type=search]", "calçado"), "Conheces diretamente"),
   await medir("Escrever um primeiro nome", () => page.fill("input[type=search]", "Gonçalo"), "Conheces diretamente"),
   await (async () => { await page.locator("input[type=search]").blur(); await page.waitForTimeout(450); return true; })(),
-  await medir("Abrir Mapa", () => page.click("nav a[data-v=mapa]"), "Grupos"),
-  await medir("Abrir o maior grupo", () => page.locator("main a.linha-item").first().click(), "ordenadas por utilidade"),
-  await medir("Abrir pessoa do grupo", () => page.locator("main a.linha-item").first().click(), "Como chegas lá"),
+  await medir("Abrir Mapa", () => page.click("nav a[data-v=mapa]"), "Os teus grupos"),
+  await medir("Tocar no maior grupo (vai para o centro)", () => page.locator(".bola.circulo:not(.centro)").first().click(), "Ver em lista"),
+  await medir("Tocar numa pessoa do grupo", () => page.locator(".bola.pessoa:not(.centro)").first().click(), "Abrir ficha"),
+  await medir("Voltar ao início pelo trilho", () => page.locator(".trilho .passo").first().click(), "Os teus grupos"),
+  await medir("Tocar de novo no grupo", () => page.locator(".bola.circulo:not(.centro)").first().click(), "Ver em lista"),
+  await medir("Tocar numa pessoa", () => page.locator(".bola.pessoa:not(.centro)").first().click(), "Abrir ficha"),
+  await medir("Botão voltar do telemóvel", () => page.goBack(), "Ver em lista"),
   await medir("Abrir empresa com 240 pessoas", async () => page.goto(url + "#ficha/" + await idDe("Modanet")), "Estiveram lá"),
   await medir("Abrir fila de duplicados", () => page.goto(url + "#duplicados"), "Decidir depois"),
 ];

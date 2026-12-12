@@ -845,21 +845,21 @@ function vizinhosMapa(no, gs) {
   const gente = viz.filter((v) => v.e.tipo === "pessoa").sort((a, b) => nivelDe(a.e.id) - nivelDe(b.e.id) || porUtilidade(a.e, b.e));
   return [...orgs, ...gente].map((v) => ({ k: v.e.id, rel: v.e.tipo !== "pessoa" ? v.rels[0] : null, antes: v.tempo === "passado" }));
 }
-function tamanhoBola(no, centro) {
+function tamanhoBola(no, centro, nViz = 0) {
   if (centro) return no.tipo === "eu" ? 88 : 82;
-  if (no.tipo === "circulo") return Math.min(74, Math.round(40 + Math.sqrt(no.g.n) * 3));
+  if (no.tipo === "circulo") return Math.min(nViz > 8 ? 60 : 72, Math.round(38 + Math.sqrt(no.g.n) * 2.6));
   return no.tipo === "org" ? 52 : 50;
 }
 /** Posições à volta do centro: um anel até 10; mais do que isso, dois anéis desencontrados. */
 function posicoesMapa(n, W, H) {
   const cx = W / 2, cy = H / 2, r = Math.min(W / 2 - 52, 150), l = [];
   const anel = (k, rx, ry, desvio) => { for (let i = 0; i < k; i++) { const a = -Math.PI / 2 + (i + desvio) * 2 * Math.PI / k; l.push([cx + Math.cos(a) * rx, cy + Math.sin(a) * ry]); } };
-  if (n <= 10) anel(n, r, r * (n > 8 ? 1.16 : 1.08), 0);
-  else { const a1 = Math.ceil(n * 0.4); anel(a1, r * 0.64, r * 0.78, 0); anel(n - a1, r, r * 1.3, 0.5); }
+  if (n <= 10) anel(n, r, r * (n > 8 ? 1.24 : 1.08), 0);
+  else { const a1 = Math.floor(n / 2); anel(a1, r * 0.66, r * 0.9, 0); anel(n - a1, r, r * 1.3, 0.5); } // anéis desencontrados: nunca na mesma direção
   return l;
 }
-function conteudoBola(el, no, centro, it) {
-  const t = tamanhoBola(no, centro);
+function conteudoBola(el, no, centro, it, nViz) {
+  const t = tamanhoBola(no, centro, nViz);
   el.className = "bola " + no.tipo + (centro ? " centro" : "") + (it?.antes ? " antes" : "");
   el.style.setProperty("--t", t + "px");
   let disco, nome = "";
@@ -945,7 +945,7 @@ function desenharMapa() {
       el.className = "bola mais"; el.style.setProperty("--t", "54px");
       el.replaceChildren(h("span", { class: "d" }, resto > 0 ? "+" + resto : "↺"), h("span", { class: "nome" }, resto > 0 ? "ver mais" : "do início"));
       el.setAttribute("aria-label", resto > 0 ? `Ver mais ${resto}` : "Voltar ao início");
-    } else conteudoBola(el, noMapa(k, gs), ehCentro, it);
+    } else conteudoBola(el, noMapa(k, gs), ehCentro, it, itens.length);
     el.style.zIndex = ehCentro ? 3 : 2;
     requestAnimationFrame(() => { el.style.left = x + "px"; el.style.top = y + "px"; el.classList.remove("entra"); });
     vivos.add(k);
@@ -981,13 +981,13 @@ function cartaoMapa(no, nViz) {
     return [h("b", { class: "t" }, g.nome),
       h("span", { class: "s" }, [plural(g.n, "pessoa", "pessoas"), g.passado && "antes", g.rel].filter(Boolean).join(" · "),
         nViz > MAX_VIZ ? ". À volta: as que te ligam a mais gente primeiro; toca em “+” para ver as seguintes." : "."),
-      botoes(h("a", { class: "botao", href: "#grupo/" + encodeURIComponent(g.nome) }, "Ver em lista"), h("a", { class: "botao", href: "#procurar" }, "Procurar"))];
+      botoes(h("a", { class: "botao sec", href: "#grupo/" + encodeURIComponent(g.nome) }, "Ver em lista"), h("a", { class: "botao sec", href: "#procurar" }, "Procurar"))];
   }
   const e = no.e;
   return [h("b", { class: "t" }, e.nome), h("span", { class: "s" }, subEntidade(e)),
     no.tipo === "pessoa" && nivelDe(e.id) > 1 && linhaCaminho(e.id), viaDe(e.id),
     h("span", { class: "s" }, nViz ? `À volta: ${plural(nViz, "ligação", "ligações")}.` : "Sem mais ligações registadas."),
-    botoes(h("a", { class: "botao principal", href: "#ficha/" + e.id }, "Abrir ficha"), h("a", { class: "botao", href: "#captar" }, "＋ Registar"))];
+    botoes(h("a", { class: "botao", href: "#ficha/" + e.id }, "Abrir ficha"), h("a", { class: "botao sec", href: "#captar" }, "＋ Registar"))];
 }
 addEventListener("resize", () => { if (MAPA && app.contains(MAPA.palco)) desenharMapa(); });
 
