@@ -14,7 +14,7 @@ App web instalável (PWA) para registar quem conheces, onde, e quem essas pessoa
 | `web/` | GitHub Pages (grátis) | A app em si: HTML/JS sem passo de compilação. |
 | `supabase/migrations/` | Supabase (UE) | Base de dados. Cada linha é do seu dono; só se lê com sessão Google ou com 2FA. |
 | `supabase/functions/` | Supabase Edge Functions | `extrair` (frase → proposta) e `pesquisar` (pergunta → alvos). Só aqui está a chave da API do Claude. |
-| `.github/workflows/` | GitHub Actions | `deploy.yml` publica a base de dados e as funções; `pages.yml` publica a app. |
+| `.github/workflows/` | GitHub Actions | `deploy.yml` publica a base de dados e as funções; `pages.yml` publica a app; `manter-ativo.yml` consulta a base de dados 4 vezes por dia para o plano grátis do Supabase não a pausar. |
 
 Modelo de IA: `claude-haiku-5-5` por omissão (o mais barato). A captura só envia à IA as entidades cujo nome parece aparecer na frase, por isso o custo não cresce com a rede. Para um modelo mais capaz, define o segredo `CLAUDE_MODEL` no Supabase (ex.: `claude-sonnet-5-5`).
 
