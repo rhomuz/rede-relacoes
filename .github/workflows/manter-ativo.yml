@@ -1,0 +1,38 @@
+# Evita que o Supabase (plano grátis) pause o projeto ao fim de 7 dias sem uso.
+# Faz algumas consultas à base de dados, várias vezes por dia. Não lê nem grava dados:
+# chama sessao_segura(), que só responde true/false, com a chave pública da app.
+# Se falhar, o GitHub avisa por email. Não publica a app nem a base de dados.
+name: Manter Supabase ativo
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+  push:
+    paths: [".github/workflows/manter-ativo.yml"]
+permissions:
+  contents: read
+  actions: write # só para o último passo
+jobs:
+  consultar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Consultar a base de dados
+        run: |
+          url=$(sed -n 's/.*SUPABASE_URL = "\(.*\)".*/\1/p' web/config.js)
+          chave=$(sed -n 's/.*SUPABASE_PUBLISHABLE_KEY = "\(.*\)".*/\1/p' web/config.js)
+          for i in 1 2 3; do
+            curl -sS --fail-with-body --max-time 30 --retry 3 --retry-delay 20 --retry-all-errors \
+              -X POST "$url/rest/v1/rpc/sessao_segura" \
+              -H "apikey: $chave" -H "Content-Type: application/json" -d '{}'
+            echo
+            sleep 5
+          done
+      # Em repositórios públicos o GitHub desliga tarefas agendadas após 60 dias sem alterações.
+      # Voltar a ativá-la em cada execução reinicia essa contagem.
+      - name: Impedir que o GitHub desligue esta tarefa
+        if: always() && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/manter-ativo.yml/enable"
